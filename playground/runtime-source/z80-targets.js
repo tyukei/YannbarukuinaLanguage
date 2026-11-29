@@ -1,17 +1,28 @@
-const header = `        ORG 0100h
+const cpmHeader = `        ORG 0100h
 BDOS    EQU 0005h
 CELLS   EQU 8000h
 SAVED   EQU 8100h
 SAVESP  EQU 8200h
 DEPTH   EQU 8202h
 OUTMODE EQU 8203h
-
         LD HL, (0006h)
         LD L, 0
         LD A, H
         CP 89h
         JP C, stack_error
         LD SP, HL
+`;
+const pcHeader = `        ORG 0D800h
+BDOS    EQU pc_console
+CELLS   EQU 0E000h
+SAVED   EQU 0E100h
+SAVESP  EQU 0E200h
+DEPTH   EQU 0E202h
+OUTMODE EQU 0E203h
+        JP pc_enter
+pc_program:
+`;
+const clearCells = `
         LD HL, CELLS
         LD DE, CELLS + 1
         LD BC, 255
@@ -34,14 +45,16 @@ const putc = `putc:
         RET
 `;
 
-function finish(lines, errors) {
-  errors={...errors, stack_error:['CP/Mの空きメモリが不足しています。','Insufficient CP/M memory']};
+function finish(lines, errors, exit, pc8001) {
+  errors={...errors, stack_error:pc8001
+    ? ['PC-8001のスタック領域がいっぱいです。','PC-8001 stack exhausted']
+    : ['CP/Mの空きメモリが不足しています。','Insufficient CP/M memory']};
   for (const [label, [, message]] of Object.entries(errors)) {
     lines.push(`${label}:
         LD DE, ${label}_message
         LD C, 9
         CALL BDOS
-        JP 0
+        JP ${exit}
 ${label}_message:
         DB "${message}$"`);
   }
@@ -50,8 +63,9 @@ ${label}_message:
     Object.entries(errors).map(([label, [message]])=>[label, message]))};
 }
 
-export function lowerChukei(code) {
-  const lines = [header, '        LD HL, CELLS'];
+export function lowerChukei(code, pc8001 = false) {
+  const exit = pc8001 ? 'pc_exit' : '0';
+  const lines = [pc8001 ? pcHeader : cpmHeader, clearCells, '        LD HL, CELLS'];
   const targets = new Set(code.filter(ins=>ins.arg!==undefined).map(ins=>ins.arg));
   const ops = {
     INC:'INC (HL)', DEC:'DEC (HL)', RIGHT:'INC L', OUT:'CALL ascii_output',
@@ -63,7 +77,7 @@ export function lowerChukei(code) {
     lines.push('        '+ops[op]+(arg===undefined?'':` op_${arg}`));
   }
   lines.push(`op_${code.length}:
-        JP 0
+        JP ${exit}
 ascii_output:
         LD A, (HL)
         CP 128
@@ -71,7 +85,7 @@ ascii_output:
         LD E, A
         JP putc
 `, putc);
-  return finish(lines, {ascii_error:['ASCII出力範囲外（0〜127のみ対応）','ASCII output out of range (0-127)']});
+  return finish(lines, {ascii_error:['ASCII出力範囲外（0〜127のみ対応）','ASCII output out of range (0-127)']}, exit, pc8001);
 }
 
 const output8888 = `char_output:
@@ -175,10 +189,13 @@ digit_output:
 
 // Keep the cell pointer in HL in shared-memory programs. Return addresses and
 // expression values use the CPU stack. Saved cell values have their own stack.
-const memory8888 = `save_cell:
+function memory8888(pc8001) {
+  const savedPage = pc8001 ? '0E1h' : '81h';
+  const stackLimit = pc8001 ? '0E8h' : '89h';
+  return `save_cell:
         LD DE, (SAVESP)
         LD A, D
-        CP 82h
+        CP ${savedPage}+1
         JP Z, save_error
         LD A, (HL)
         LD (DE), A
@@ -188,7 +205,7 @@ const memory8888 = `save_cell:
 pop_cell:
         LD DE, (SAVESP)
         LD A, D
-        CP 81h
+        CP ${savedPage}
         JR NZ, pop_cell_ready
         LD A, E
         OR A
@@ -206,7 +223,7 @@ enter_call:
         ADD HL, SP
         LD A, H
         POP HL
-        CP 89h
+        CP ${stackLimit}
         JP C, stack_error
         LD A, (DEPTH)
         CP 64
@@ -222,9 +239,11 @@ leave_call:
         POP AF
         RET
 `;
+}
 
-export function lower8888({code, literals, functions}) {
-  const lines = [header, `        XOR A
+export function lower8888({code, literals, functions}, pc8001 = false) {
+  const exit = pc8001 ? 'pc_exit' : '0';
+  const lines = [pc8001 ? pcHeader : cpmHeader, clearCells, `        XOR A
         LD (DEPTH), A
         LD (OUTMODE), A
         LD HL, SAVED
@@ -274,7 +293,7 @@ export function lower8888({code, literals, functions}) {
     }
     for (const ins of ops[code[pc]](code[pc+1]+(code[pc+2]<<8))) lines.push('        '+ins);
   }
-  lines.push(`op_${code.length}:\n        JP 0`, putc, output8888, memory8888);
+  lines.push(`op_${code.length}:\n        JP ${exit}`, putc, output8888, memory8888(pc8001));
   for (const [index, value] of strings.entries()) {
     lines.push(`text_${index}:`);
     for (let offset=0; offset<value.length; offset+=32) {
@@ -286,5 +305,5 @@ export function lower8888({code, literals, functions}) {
     save_error:['push で保存できるのは256個までです。','Saved value stack overflow'],
     pop_error:['先に push で左の値を保存してください。','Saved value stack underflow'],
     depth_error:['関数呼び出しは64段までです。','Call depth exceeds 64'],
-  });
+  }, exit, pc8001);
 }

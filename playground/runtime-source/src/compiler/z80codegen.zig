@@ -5,7 +5,7 @@ const Node = ast.Node;
 const NodeType = ast.NodeType;
 const TokenType = lexer.TokenType;
 
-/// Z80 Code Generator for CP/M target
+/// Z80 code generator for CP/M and PC-8001.
 pub const Z80CodeGen = struct {
     output: std.ArrayList(u8),
     variables: std.StringHashMap(u8),
@@ -58,10 +58,10 @@ pub const Z80CodeGen = struct {
     }
 
     /// ASTからZ80アセンブリを生成
-    pub fn generate(self: *Self, root: *Node) !void {
-        try self.emitPrologue();
+    pub fn generate(self: *Self, root: *Node, pc8001: bool) !void {
+        try self.emitPrologue(pc8001);
         try self.compileNode(root);
-        try self.emitEpilogue();
+        try self.emitEpilogue(pc8001);
     }
 
     /// 生成されたアセンブリテキストを取得
@@ -69,19 +69,33 @@ pub const Z80CodeGen = struct {
         return self.output.items;
     }
 
-    fn emitPrologue(self: *Self) !void {
+    fn emitPrologue(self: *Self, pc8001: bool) !void {
         try self.emit("; YanbaruKwina Z80 Compiler Output\n");
-        try self.emit("; Target: CP/M (.COM)\n");
-        try self.emit("\n");
-        try self.emit("        ORG     0100h\n");
-        try self.emit("\n");
-        try self.emit("; Constants\n");
-        try self.emitFmt("BDOS    EQU     {X:0>4}h\n", .{BDOS});
-        try self.emitFmt("VAR_BASE EQU    {X:0>4}h\n", .{VAR_BASE});
-        try self.emitFmt("STK_BASE EQU    {X:0>4}h\n", .{STK_BASE});
-        try self.emit("\n");
-        try self.emit("; Program entry\n");
-        try self.emit("_START:\n");
+        if (pc8001) {
+            try self.emit(
+                \\; Target: NEC PC-8001 (N-BASIC)
+                \\        ORG     0D800h
+                \\BDOS    EQU     pc_console
+                \\VAR_BASE EQU    0E000h
+                \\STK_BASE EQU    0E100h
+                \\_START:
+                \\        JP      pc_enter
+                \\pc_program:
+                \\
+            );
+        } else {
+            try self.emit("; Target: CP/M (.COM)\n");
+            try self.emit("\n");
+            try self.emit("        ORG     0100h\n");
+            try self.emit("\n");
+            try self.emit("; Constants\n");
+            try self.emitFmt("BDOS    EQU     {X:0>4}h\n", .{BDOS});
+            try self.emitFmt("VAR_BASE EQU    {X:0>4}h\n", .{VAR_BASE});
+            try self.emitFmt("STK_BASE EQU    {X:0>4}h\n", .{STK_BASE});
+            try self.emit("\n");
+            try self.emit("; Program entry\n");
+            try self.emit("_START:\n");
+        }
         try self.emit("        LD      IX, STK_BASE    ; Initialize software stack\n");
         try self.emit("        LD      HL, VAR_BASE    ; Zero all global variable slots\n");
         try self.emit("        LD      (HL), 0\n");
@@ -92,17 +106,17 @@ pub const Z80CodeGen = struct {
         try self.emit("; === Generated Code ===\n");
     }
 
-    fn emitEpilogue(self: *Self) !void {
+    fn emitEpilogue(self: *Self, pc8001: bool) !void {
         try self.emit("\n");
         try self.emit("; Program exit\n");
-        try self.emit("        JP      0               ; Return to CP/M\n");
+        try self.emit(if (pc8001) "        JP      pc_exit\n" else "        JP      0               ; Return to CP/M\n");
         try self.emit("\n");
-        try self.emitRuntimeLibrary();
+        try self.emitRuntimeLibrary(pc8001);
         try self.emit("\n");
         try self.emit("        END     _START\n");
     }
 
-    fn emitRuntimeLibrary(self: *Self) !void {
+    fn emitRuntimeLibrary(self: *Self, pc8001: bool) !void {
         try self.emit("; === Runtime Library ===\n");
         try self.emit("\n");
 
@@ -163,7 +177,7 @@ pub const Z80CodeGen = struct {
         try self.emit("        LD      DE, _DIV_MSG\n");
         try self.emit("        LD      C, 9              ; BDOS print string\n");
         try self.emit("        CALL    BDOS\n");
-        try self.emit("        JP      0\n");
+        try self.emit(if (pc8001) "        JP      pc_exit\n" else "        JP      0\n");
         try self.emit("_DIV_MSG:\n");
         try self.emit("        DB      'Error: Division by zero', 13, 10, '$'\n");
         try self.emit("\n");
@@ -224,7 +238,7 @@ pub const Z80CodeGen = struct {
 
         // Number buffer
         try self.emit("_NUM_BUF:\n");
-        try self.emit("        DS      6                 ; Buffer for digits\n");
+        try self.emit(if (pc8001) "        DS      6, 0              ; Buffer for digits\n" else "        DS      6                 ; Buffer for digits\n");
     }
 
     fn compileNode(self: *Self, node: *Node) anyerror!void {

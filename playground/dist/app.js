@@ -53,17 +53,18 @@ function restoreDrafts(){
 function currentSamples(){return languages[language].samples;}
 const el = (id) => document.getElementById(id);
 const source = el("source"), runButton = el("run");
+const targetSelect = el("target");
 const stepDebugger = initDebugger(document);
 let busy = false, lastSource = null, controller = null, cancelRun = null;
 function execute(code, debug) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker("./runtime-worker.js?v=z80-com-1", {type:"module"});
+    const worker = new Worker("./runtime-worker.js?v=pc8001-1", {type:"module"});
     controller = worker;
     cancelRun = () => { clearTimeout(timer); worker.terminate(); reject(new Error("実行を停止しました。")); };
     const timer = setTimeout(() => { worker.terminate(); reject(new Error("時間制限に達しました。ループや入力サイズを確認してください。")); }, 15000);
     worker.onmessage = ({data}) => { clearTimeout(timer); worker.terminate(); resolve(data); };
     worker.onerror = () => { clearTimeout(timer); worker.terminate(); reject(new Error("実行エンジンでエラーが発生しました。入力を短くして再実行してください。")); };
-    worker.postMessage({source:code,language,debug});
+    worker.postMessage({source:code,language,debug,target:targetSelect.value});
   });
 }
 
@@ -122,6 +123,7 @@ async function run({debug=false}={}) {
   if (busy) return;
   invalidateGenerated();
   const code = source.value;
+  const selectedTarget = targetSelect.value;
   el("tokens-list").replaceChildren();
   el("tokens-note").textContent = "解析中…";
   astView.clear("解析中…");
@@ -146,7 +148,7 @@ async function run({debug=false}={}) {
   if (!debug) openRunDialog();
   el("cancel").hidden = false;
   lastSource = code;
-  runButton.disabled = el("debug-run").disabled = el("example").disabled = el("language").disabled = true;
+  runButton.disabled = el("debug-run").disabled = el("example").disabled = el("language").disabled = targetSelect.disabled = true;
   runButton.textContent = "実行中…";
   setStatus("実行中", "running");
   el("output").textContent = "";
@@ -180,13 +182,14 @@ async function run({debug=false}={}) {
     }
     el("assembly").textContent = result.binary?.length ? result.assembly : "Z80コードを生成できませんでした。";
     if (result.binary?.length) {
-      el("metrics").textContent = `CP/M .COM · ${result.binary.length} bytes`;
+      el("metrics").textContent = `${selectedTarget==="pc8001"?"PC-8001 N-BASIC":"CP/M .COM"} · ${result.binary.length} bytes`;
     }
     changed();
     if(result.binary?.length && source.value===code){
-      generated={source:code,language,assembly:result.assembly,binary:result.binary};
+      generated={source:code,language,target:selectedTarget,assembly:result.assembly,binary:result.binary,loader:result.loader};
       el("download-generated").disabled=false;
-      el("download-com").disabled=false;
+      el("download-com").disabled=selectedTarget!=="cpm";
+      el("download-pc8001").disabled=!result.loader;
     }
   } catch (error) {
     renderTokens(null);
@@ -201,7 +204,7 @@ async function run({debug=false}={}) {
     busy = false;
     cancelRun = null;
     el("cancel").hidden = true;
-    runButton.disabled = el("example").disabled = el("language").disabled = false;
+    runButton.disabled = el("example").disabled = el("language").disabled = targetSelect.disabled = false;
     el("debug-run").disabled=false;
     runButton.innerHTML = '<span aria-hidden="true">▶</span> 2. 実行';
     if (!debug) finishRunDialog();
@@ -324,20 +327,35 @@ function invalidateGenerated(){
  generated=null;
  el("download-generated").disabled=true;
  el("download-com").disabled=true;
+ el("download-pc8001").disabled=true;
 }
-function downloadGenerated(binary){
- if(!generated||busy||source.value!==generated.source||language!==generated.language){invalidateGenerated();return;}
- const file=binary?generated.binary:generated.assembly;
- const type=binary?"application/octet-stream":"text/plain;charset=utf-8";
+targetSelect.addEventListener("change",()=>{
+ const isPC=targetSelect.value==="pc8001";
+ el("download-com").hidden=isPC;
+ el("download-pc8001").hidden=!isPC;
+ el("load-pc8001").hidden=!isPC;
+ changed();
+ el("assembly").textContent="出力先を変更しました。再実行してください。";
+ el("result-note").textContent="出力先を変更しました。再実行してください。";
+ stepDebugger.reset();
+ el("metrics").textContent="";
+});
+function downloadGenerated(format){
+ if(!generated||busy||source.value!==generated.source||language!==generated.language||targetSelect.value!==generated.target){invalidateGenerated();return;}
+ const file=generated[format];
+ if(!file) return;
+ const type=format==="binary"?"application/octet-stream":"text/plain;charset=utf-8";
  const url=URL.createObjectURL(new Blob([file],{type}));
  const a=document.createElement("a");
  a.href=url;
- a.download=binary?languages[language].com:"main.z80.asm";
+ const com=languages[language].com;
+ a.download=format==="binary"?com:format==="loader"?com.replace(/\.com$/,'.bas'):"main.z80.asm";
  document.body.append(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
-el("download-generated").addEventListener("click",()=>downloadGenerated(false));
-el("download-com").addEventListener("click",()=>downloadGenerated(true));
+el("download-generated").addEventListener("click",()=>downloadGenerated("assembly"));
+el("download-com").addEventListener("click",()=>downloadGenerated("binary"));
+el("download-pc8001").addEventListener("click",()=>downloadGenerated("loader"));
 
 // Replay returned compiler artifacts, not fabricated live phase timing.
 let stageTimers=[];

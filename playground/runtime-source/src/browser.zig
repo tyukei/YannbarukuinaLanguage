@@ -34,7 +34,7 @@ fn fail(message: []const u8) u32 {
     @memcpy(output[0..out_len], message[0..out_len]);
     return 1;
 }
-export fn compile(len: usize) u32 {
+export fn compile(len: usize, pc8001: bool) u32 {
     out_len = 0;
     ast_len = 0;
     tokens_len = 0;
@@ -58,7 +58,7 @@ export fn compile(len: usize) u32 {
     };
     ast_len = ast_stream.pos;
     var gen = z80.Z80CodeGen.init(alloc);
-    gen.generate(root) catch |err| {
+    gen.generate(root, pc8001) catch |err| {
         return fail(@errorName(err));
     };
     const result = gen.getOutput();
