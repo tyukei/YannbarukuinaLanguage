@@ -1,10 +1,9 @@
 import {compile, hex, instructions, run} from './engine.mjs?v=kami-parens-1';
 
-export function execute8888(source, debug = false) {
-  let program;
+export function execute8888(source, debug = false, program) {
   const result = {ok:false, tokens:[], ast:null, output:''};
   try {
-    program = compile(source, {sourceMap:debug, analysis:true});
+    program ??= compile(source, {sourceMap:debug, analysis:true});
     const {code, literals, tokens, ast, functions} = program;
     result.tokens = tokens;
     result.ast = ast;

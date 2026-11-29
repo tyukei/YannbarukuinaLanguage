@@ -353,7 +353,7 @@ function generateTables() {
 var TABLES = generateTables();
 
 // node_modules/@fugloy/z80/dist/format.js
-var hex = (n, width) => n.toString(16).toUpperCase().padStart(width, "0");
+var hex = (n, width3) => n.toString(16).toUpperCase().padStart(width3, "0");
 var hex4 = (n) => hex(n & 65535, 4);
 
 // node_modules/@fugloy/asm/dist/shape.js
@@ -12404,13 +12404,8 @@ var Z80 = class {
 
 // runtime.js
 async function runYanbaruKuina(source, wasmBytes, { debug = false } = {}) {
-  const start = performance.now();
-  let output = "", assembly = "", ast = null, tokens = [], recording;
+  let assembly = "", ast = null, tokens = [];
   try {
-    let put = function(ch) {
-      if (output.length >= 16384) throw Error("\u51FA\u529B\u304C16 KiB\u3092\u8D85\u3048\u305F\u305F\u3081\u505C\u6B62\u3057\u307E\u3057\u305F\u3002");
-      output += String.fromCharCode(ch);
-    };
     if (typeof source !== "string" || !source.trim()) throw Error("\u30B3\u30FC\u30C9\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
     const bytes = new TextEncoder().encode(source);
     if (bytes.length > 16384) throw Error("\u30B3\u30FC\u30C9\u306F16 KiB\u4EE5\u5185\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
@@ -12422,20 +12417,39 @@ async function runYanbaruKuina(source, wasmBytes, { debug = false } = {}) {
     if (e.ast_length() > 0) ast = JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.ast_ptr(), e.ast_length())));
     assembly = new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.output_ptr(), e.output_len()));
     if (status) throw Error(assembly);
+    return { ast, tokens, assembly, ...runZ80(assembly, { debug }) };
+  } catch (err) {
+    return { ok: false, ast, tokens, output: "", error: err instanceof WebAssembly.RuntimeError ? "\u30B3\u30F3\u30D1\u30A4\u30E9\u306E\u5B9F\u884C\u4E0A\u9650\u306B\u9054\u3057\u307E\u3057\u305F\u3002\u30B3\u30FC\u30C9\u3092\u77ED\u304F\u3057\u3066\u304F\u3060\u3055\u3044\u3002" : String(err.message || err), assembly, binary_bytes: 0, elapsed_ms: 0 };
+  }
+}
+function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors = {} } = {}) {
+  const start = performance.now();
+  let output = "", recording, binary;
+  const formatted = () => utf8 ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(output, (ch) => ch.charCodeAt(0))) : output.replace(/\r\n/g, "\n");
+  try {
+    let put = function(ch) {
+      if (output.length >= 16384) throw Error("\u51FA\u529B\u304C16 KiB\u3092\u8D85\u3048\u305F\u305F\u3081\u505C\u6B62\u3057\u307E\u3057\u305F\u3002");
+      output += String.fromCharCode(ch);
+    };
     const built = assemble(assembly);
     if (!built.ok) throw Error(built.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.line}:${d.column}: ${d.message}`).join("\n"));
     const mem = new Uint8Array(65536);
     mem.fill(165);
     mem[5] = 201;
-    let binaryBytes = 0;
+    mem[6] = 0;
+    mem[7] = 240;
+    let end2 = 256;
     const listing = debug ? [] : null;
     for (const line of built.listing) {
       if (!line.bytes.length) continue;
-      if (line.load === null || line.load < 256 || line.load + line.bytes.length >= 28672) throw Error("\u751F\u6210\u30D7\u30ED\u30B0\u30E9\u30E0\u304C\u5B89\u5168\u306A\u30B3\u30FC\u30C9\u9818\u57DF\u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
+      if (line.load !== end2 || line.load + line.bytes.length > 28672) throw Error("\u751F\u6210\u30D7\u30ED\u30B0\u30E9\u30E0\u304C\u5B89\u5168\u306A\u30B3\u30FC\u30C9\u9818\u57DF\u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
       mem.set(line.bytes, line.load);
-      binaryBytes += line.bytes.length;
+      end2 += line.bytes.length;
       if (listing) listing.push({ address: line.load, bytes: line.bytes, text: line.text.trim(), line: line.line });
     }
+    binary = mem.slice(256, end2);
+    if (!execute) return { ok: true, binary, binary_bytes: binary.length };
+    const errorAddresses = new Map(Object.entries(errors).map(([label, message]) => [built.symbol(label)?.value, message]));
     let writes = null;
     const hal = { tStateCount: 0, readMemory: (a) => mem[a & 65535], writeMemory: (a, v) => {
       a &= 65535;
@@ -12459,6 +12473,7 @@ async function runYanbaruKuina(source, wasmBytes, { debug = false } = {}) {
       if (++count > 5e6) throw Error("\u547D\u4EE4\u5B9F\u884C\u4E0A\u9650\u306B\u9054\u3057\u307E\u3057\u305F\u3002\u7E70\u308A\u8FD4\u3057\u6761\u4EF6\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
       if ((count & 4095) === 0 && performance.now() - start > 2500) throw Error("\u5B9F\u884C\u6642\u9593\u306E\u4E0A\u9650\u306B\u9054\u3057\u307E\u3057\u305F\u3002");
       const pc = cpu.regs.pc, beforeOutput = output.length;
+      if (errorAddresses.has(pc)) throw Error(errorAddresses.get(pc));
       writes = recording && recording.frames.length <= 4096 ? [] : null;
       if (pc === 5) {
         const fn = cpu.regs.c;
@@ -12486,21 +12501,1529 @@ async function runYanbaruKuina(source, wasmBytes, { debug = false } = {}) {
       }
       if (cpu.regs.halted) throw Error("\u30D7\u30ED\u30B0\u30E9\u30E0\u304CHALT\u3067\u505C\u6B62\u3057\u307E\u3057\u305F\u3002");
     }
-    if (output.includes("Division by zero")) throw Error("Division by zero");
-    return { ok: true, ast, tokens, output: output.replace(/\r\n/g, "\n"), assembly, binary_bytes: binaryBytes, elapsed_ms: Math.round(performance.now() - start), instructions: count, ...recording ? { debug: recording } : {} };
+    if (!utf8 && output.includes("Division by zero")) throw Error("Division by zero");
+    return { ok: true, output: formatted(), binary, binary_bytes: binary.length, elapsed_ms: Math.round(performance.now() - start), instructions: count, ...recording ? { debug: recording } : {} };
   } catch (err) {
-    return { ok: false, ast, tokens, output: output.replace(/\r\n/g, "\n"), error: err instanceof WebAssembly.RuntimeError ? "\u30B3\u30F3\u30D1\u30A4\u30E9\u306E\u5B9F\u884C\u4E0A\u9650\u306B\u9054\u3057\u307E\u3057\u305F\u3002\u30B3\u30FC\u30C9\u3092\u77ED\u304F\u3057\u3066\u304F\u3060\u3055\u3044\u3002" : String(err.message || err), assembly, binary_bytes: 0, elapsed_ms: Math.round(performance.now() - start), ...recording ? { debug: recording } : {} };
+    return { ok: false, output: formatted(), error: String(err.message || err), binary, binary_bytes: binary?.length ?? 0, elapsed_ms: Math.round(performance.now() - start), ...recording ? { debug: recording } : {} };
   }
 }
 
-// worker.js
-self.onmessage = async ({ data }) => {
+// chukei-runtime.js
+var COMMANDS = Object.freeze({ C: "INC", CH: "DEC", CHU: "RIGHT", CHUK: "OUT", CHUKE: "JZ", CHUKEI: "JNZ" });
+var SOURCE_LIMIT = 16384;
+var OUTPUT_LIMIT = 16384;
+var STEP_LIMIT = 1e6;
+var TIME_LIMIT_MS = 1500;
+function runChukei(source, options = {}) {
+  const result = { ok: false, tokens: [], ast: null, bytecode: [], output: "", steps: 0, trace: [], trace_truncated: false, cells: Array(256).fill(0), pointer: 0, outputMode: "ascii" };
+  const started = performance.now();
   try {
-    const response = await fetch(new URL("./yanbarukuina.wasm", import.meta.url));
-    if (!response.ok) throw Error("WASM\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
-    const bytes = await response.arrayBuffer();
-    self.postMessage(await runYanbaruKuina(data.source, bytes, { debug: data.debug }));
-  } catch (e) {
-    self.postMessage({ ok: false, ast: null, tokens: [], output: "", error: e.message, assembly: "", binary_bytes: 0, elapsed_ms: 0 });
+    if (options === null || typeof options !== "object" || Array.isArray(options)) throw Error("\u51FA\u529B\u8A2D\u5B9A\u304C\u4E0D\u6B63\u3067\u3059\u3002");
+    if (options.outputMode !== void 0 && options.outputMode !== "ascii") throw Error("CHUKEI\u306E\u51FA\u529B\u306FASCII\u306E\u307F\u3067\u3059\u3002");
+    if (typeof source !== "string") throw Error("\u30BD\u30FC\u30B9\u30B3\u30FC\u30C9\u306F\u6587\u5B57\u5217\u3067\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+    if (new TextEncoder().encode(source).length > SOURCE_LIMIT) throw Error("\u30B3\u30FC\u30C9\u306F16 KiB\u4EE5\u5185\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+    let line = 1, column = 1, scanned = 0;
+    for (const match of source.matchAll(/C[^\sC]*|[^\sC]+/gu)) {
+      for (let i = scanned; i < match.index; i++) {
+        if (source[i] === "\n") {
+          line++;
+          column = 1;
+        } else column++;
+      }
+      const lexeme = match[0];
+      result.tokens.push({ kind: Object.hasOwn(COMMANDS, lexeme) ? COMMANDS[lexeme] : "invalid", lexeme, line, column });
+      column += lexeme.length;
+      scanned = match.index + lexeme.length;
+    }
+    const root = { label: "CHUKEI Program", children: [] };
+    let children = root.children;
+    const stack = [];
+    const code = [];
+    for (let i = 0; i < result.tokens.length; i++) {
+      const t = result.tokens[i];
+      const at2 = `line ${t.line}, column ${t.column}`;
+      if (t.kind === "invalid") throw Error(`Unknown command at ${at2}: ${t.lexeme}`);
+      const pc2 = code.length;
+      code.push({ pc: pc2, op: t.kind, sourceIndex: i });
+      if (t.kind === "JZ") {
+        if (stack.length >= 128) throw Error(`Loop nesting exceeds 128 levels at ${at2}`);
+        const node = { label: "CHUKE \u2026 CHUKEI \xB7 Loop while current cell \u2260 0", children: [] };
+        children.push(node);
+        stack.push({ pc: pc2, parent: children, token: t });
+        children = node.children;
+      } else if (t.kind === "JNZ") {
+        if (!stack.length) throw Error(`Unmatched CHUKEI at ${at2}`);
+        const open = stack.pop();
+        code[open.pc].arg = pc2 + 1;
+        code[pc2].arg = open.pc + 1;
+        children = open.parent;
+      } else children.push({ label: `${t.lexeme} \xB7 ${t.kind}`, children: [] });
+    }
+    if (stack.length) {
+      const t = stack.at(-1).token;
+      throw Error(`Unmatched CHUKE at line ${t.line}, column ${t.column}`);
+    }
+    result.ast = root;
+    result.bytecode = code;
+    if (options.compileOnly) {
+      result.ok = true;
+      return result;
+    }
+    const cells = new Uint8Array(256);
+    let pointer = 0, pc = 0;
+    const frames = options.debug ? [{ next: 0, pointer: 0 }] : null;
+    if (frames) result.debug = { frames, steps: 0 };
+    try {
+      while (pc < code.length) {
+        if (result.steps >= STEP_LIMIT) throw Error("\u547D\u4EE4\u5B9F\u884C\u4E0A\u9650\uFF081,000,000\u30B9\u30C6\u30C3\u30D7\uFF09\u306B\u9054\u3057\u307E\u3057\u305F\u3002");
+        if ((result.steps & 4095) === 0 && performance.now() - started > TIME_LIMIT_MS) throw Error("\u5B9F\u884C\u6642\u9593\u4E0A\u9650\uFF081.5\u79D2\uFF09\u306B\u9054\u3057\u307E\u3057\u305F\u3002");
+        const ins = code[pc];
+        const executedPc = pc;
+        let emitted;
+        result.steps++;
+        const previousPointer = pointer, before = cells[pointer];
+        switch (ins.op) {
+          case "INC":
+            cells[pointer] = cells[pointer] + 1 & 255;
+            pc++;
+            break;
+          case "DEC":
+            cells[pointer] = cells[pointer] + 255 & 255;
+            pc++;
+            break;
+          case "RIGHT":
+            pointer = pointer + 1 & 255;
+            pc++;
+            break;
+          case "OUT": {
+            if (cells[pointer] > 127) throw Error(`ASCII\u51FA\u529B\u7BC4\u56F2\u5916 at line ${result.tokens[ins.sourceIndex].line}, column ${result.tokens[ins.sourceIndex].column}: ${cells[pointer]}\uFF080\u301C127\u306E\u307F\u5BFE\u5FDC\uFF09`);
+            const text = String.fromCharCode(cells[pointer]);
+            if (result.output.length + text.length > OUTPUT_LIMIT) throw Error("\u51FA\u529B\u4E0A\u9650\uFF0816 KiB\uFF09\u306B\u9054\u3057\u307E\u3057\u305F\u3002");
+            result.output += text;
+            emitted = text;
+            pc++;
+            break;
+          }
+          case "JZ":
+            pc = cells[pointer] === 0 ? ins.arg : pc + 1;
+            break;
+          case "JNZ":
+            pc = cells[pointer] !== 0 ? ins.arg : pc + 1;
+            break;
+          default:
+            throw Error("Invalid VM instruction");
+        }
+        if (frames) {
+          result.debug.steps++;
+          if (frames.length <= 4096) {
+            const t = result.tokens[ins.sourceIndex], after = cells[previousPointer];
+            frames.push({
+              pc: executedPc,
+              next: pc,
+              pointer,
+              previousPointer,
+              op: ins.op,
+              before,
+              after,
+              emitted,
+              source: `${t.line}\u884C ${t.column}\u5217`,
+              sourceLength: t.lexeme.length,
+              change: before === after ? null : { index: previousPointer, from: before, to: after }
+            });
+          }
+        }
+        if (result.trace.length < 200) result.trace.push({ step: result.steps, pc: executedPc, op: ins.op, next_pc: pc, pointer, value: cells[pointer], ...emitted !== void 0 ? { output: emitted } : {} });
+        else result.trace_truncated = true;
+      }
+      result.ok = true;
+    } finally {
+      result.cells = Array.from(cells);
+      result.pointer = pointer;
+    }
+  } catch (err) {
+    result.error = String(err?.message || err);
   }
+  return result;
+}
+
+// ../dist/8888/functions.mjs?v=kami-parens-1
+var expressionInstructions = ["\u5B9A\u6570\u3092\u7A4D\u3080", "\u5F15\u6570\u3092\u8AAD\u3080", "\u8DB3\u3057\u7B97", "\u5F15\u304D\u7B97", "\u5024\u3092\u6E21\u3057\u3066\u547C\u3076", "\u5024\u3092\u8FD4\u3059", "\u7D50\u679C\u3092\u8868\u793A"];
+var scan = /\s+|👏[\s\S]*?👏|88[৪୪]|৪৪৪|[0-9]+|[\p{L}_][\p{L}\p{N}_]*|[(){},]/uy;
+var kami = "\u795E\u795E\u795E";
+var kamiScan = /神神神|\s+|👏[\s\S]*?👏|88[৪୪]|৪৪৪|[0-9]+|[\p{L}_](?:(?!神神神)[\p{L}\p{N}_])*|[(){},]/uy;
+var singleKamiScan = /神|\s+|👏[\s\S]*?👏|88[৪୪]|৪৪৪|[0-9]+|(?:(?!神)[\p{L}_])(?:(?!神)[\p{L}\p{N}_])*|[(){},]/uy;
+var headerGap = String.raw`(?:\s|👏[\s\S]*?👏)*`;
+var headerName = String.raw`(?:(?!神)[\p{L}_])(?:(?!神)[\p{L}\p{N}_])*`;
+var singleKamiHeader = new RegExp(
+  `^\u30DE\u30B8${headerGap}${headerName}${headerGap}\u795E${headerGap}(?:${headerName}${headerGap}(?:,${headerGap}${headerName}${headerGap})*)?\u795E${headerGap}\\{`,
+  "u"
+);
+function expressionStyle(source) {
+  const start = source.replace(/^(?:\s+|👏[\s\S]*?👏)*/u, "");
+  if (/^(?:マジ\s*[\p{L}_][\p{L}\p{N}_]*\s*\(|৪৪৪\s*\()/u.test(start)) return "classic";
+  if (singleKamiHeader.test(start)) return "singleKami";
+  return null;
+}
+function compileExpressions(source, { sourceMap, analysis }, style) {
+  const singleKami = style === "singleKami";
+  let offset = 0, line = 1, column = 1, cached, inKamiBody = false;
+  const tokens = [], code = [], locations = [], sourceCommands = [], functions = [], definitions = /* @__PURE__ */ new Map(), calls = [];
+  const ast = { label: "\u30D7\u30ED\u30B0\u30E9\u30E0", kind: "program", children: [] };
+  const at2 = (t) => `${t.line}\u884C ${t.column}\u5217`;
+  const fail = (t, message) => {
+    throw new Error(at2(t) + "\uFF1A" + message);
+  };
+  const make = (label, kind, children = []) => ({ label, kind, children });
+  function lex2() {
+    while (offset < source.length) {
+      const scanner = singleKami ? singleKamiScan : inKamiBody ? kamiScan : scan;
+      scanner.lastIndex = offset;
+      let text = /^(?:マジ|めっちゃ)/u.exec(source.slice(offset))?.[0] ?? scanner.exec(source)?.[0];
+      const t = { lexeme: text ?? "", line, column };
+      if (!text) fail(t, source.startsWith("\u{1F44F}", offset) ? "\u30B3\u30E1\u30F3\u30C8\u3092\u9589\u3058\u308B\u300C\u{1F44F}\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002" : "\u4F7F\u3048\u306A\u3044\u6587\u5B57\u3067\u3059\u3002");
+      const lines = text.split(/\r\n?|\n/u);
+      line += lines.length - 1;
+      column = (lines.length === 1 ? column : 1) + Array.from(lines.at(-1)).length;
+      offset += text.length;
+      if (/^\s/u.test(text) || text.startsWith("\u{1F44F}")) continue;
+      t.kind = /^(?:マジ|めっちゃ|88[৪୪]|৪৪৪)$/u.test(text) ? "\u547D\u4EE4" : /^\d/u.test(text) ? "\u6570\u5024" : text === kami && inKamiBody || text === "\u795E" && singleKami || /^[(){},]$/u.test(text) ? "\u533A\u5207\u308A" : "\u540D\u524D";
+      tokens.push(t);
+      return t;
+    }
+    return { lexeme: "", line, column, kind: "EOF" };
+  }
+  const peek = () => cached ?? (cached = lex2());
+  const take = () => {
+    const t = peek();
+    cached = void 0;
+    return t;
+  };
+  function expect(text) {
+    const t = take();
+    if (t.lexeme !== text) fail(t, `\u300C${text}\u300D\u304C\u5FC5\u8981\u3067\u3059\u3002`);
+    return t;
+  }
+  function name() {
+    const t = take();
+    if (t.kind !== "\u540D\u524D") fail(t, "\u540D\u524D\u304C\u5FC5\u8981\u3067\u3059\u3002");
+    return t;
+  }
+  function emit(op, t, arg = 0) {
+    if (locations.length >= 4096) fail(t, "\u547D\u4EE4\u306F4,096\u500B\u307E\u3067\u3067\u3059\u3002");
+    const pc = code.length;
+    code.push(op, arg & 255, arg >>> 8);
+    locations.push(at2(t));
+    sourceCommands.push(t.lexeme);
+    return pc;
+  }
+  function patch(pc, value) {
+    code[pc + 1] = value & 255;
+    code[pc + 2] = value >>> 8;
+  }
+  function opening() {
+    const t = take();
+    if (t.lexeme === "(") return ")";
+    if (singleKami && t.lexeme === "\u795E") return "\u795E";
+    fail(t, singleKami ? "\u300C\u795E\u300D\u304B\u300C(\u300D\u304C\u5FC5\u8981\u3067\u3059\u3002" : "\u300C(\u300D\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  }
+  function list2(parse, depth) {
+    const close = opening(), values = [];
+    if (peek().lexeme !== close) {
+      do {
+        if (values.length >= 16) fail(peek(), "\u5F15\u6570\u306F16\u500B\u307E\u3067\u3067\u3059\u3002");
+        values.push(parse(depth));
+        if (peek().lexeme !== ",") break;
+        take();
+      } while (true);
+    }
+    expect(close);
+    return values;
+  }
+  function expression(params, depth = 0) {
+    const t = take(), text = t.lexeme;
+    if (depth >= 48) fail(t, "\u5F0F\u306E\u5165\u308C\u5B50\u306F48\u6BB5\u307E\u3067\u3067\u3059\u3002");
+    if (t.kind === "\u6570\u5024") {
+      if (Number(text) > 255) fail(t, "\u6570\u5024\u306F0\u301C255\u3067\u3059\u3002");
+      emit(18, t, Number(text));
+      return make(text, "number");
+    }
+    if (text === "88\u09EA" || text === "88\u0B6A") {
+      const args = list2((d) => expression(params, d), depth + 1);
+      if (args.length !== 2) fail(t, "\u8DB3\u3057\u7B97\u30FB\u5F15\u304D\u7B97\u306B\u306F\u5024\u304C2\u3064\u5FC5\u8981\u3067\u3059\u3002");
+      emit(text === "88\u09EA" ? 20 : 21, t);
+      return make(text === "88\u09EA" ? "\u8DB3\u3057\u7B97" : "\u5F15\u304D\u7B97", "binary", args);
+    }
+    if (text === "\u3081\u3063\u3061\u3083") {
+      const n = name(), args = list2((d) => expression(params, d), depth + 1);
+      const pc = emit(22, t);
+      calls.push({ token: n, pc, arity: args.length });
+      return make("\u547C\u3073\u51FA\u3057 \xB7 " + n.lexeme, "call", args);
+    }
+    if (params.has(text)) {
+      emit(19, t, params.get(text));
+      return make("\u5F15\u6570 \xB7 " + text, "identifier");
+    }
+    fail(t, text === "\u09EA\u09EA\u09EA" ? "\u95A2\u6570\u306E\u4E2D\u3067\u306F\u51FA\u529B\u3067\u304D\u307E\u305B\u3093\u3002\u5024\u3092\u8FD4\u3057\u3066\u5916\u3067\u8868\u793A\u3057\u3066\u304F\u3060\u3055\u3044\u3002" : "\u6570\u5024\u30FB\u5F15\u6570\u30FB\u8A08\u7B97\u30FB\u95A2\u6570\u547C\u3073\u51FA\u3057\u306E\u3044\u305A\u308C\u304B\u304C\u5FC5\u8981\u3067\u3059\u3002");
+  }
+  while (peek().lexeme) {
+    const t = take();
+    if (t.lexeme === "\u30DE\u30B8") {
+      const n = name(), names = list2(name, 0);
+      if (definitions.has(n.lexeme)) fail(n, "\u95A2\u6570\u306F\u5B9A\u7FA9\u6E08\u307F\u3067\u3059\u3002");
+      const params = /* @__PURE__ */ new Map();
+      for (const [i, n2] of names.entries()) {
+        if (params.has(n2.lexeme)) fail(n2, "\u540C\u3058\u5F15\u6570\u540D\u30922\u56DE\u4F7F\u3048\u307E\u305B\u3093\u3002");
+        params.set(n2.lexeme, i);
+      }
+      inKamiBody = !singleKami && source.slice(offset).replace(/^(?:\s+|👏[\s\S]*?👏)*/u, "").startsWith(kami);
+      const open = take();
+      if (open.lexeme !== "{" && open.lexeme !== kami) fail(open, singleKami ? "\u95A2\u6570\u672C\u4F53\u306F\u300C{\u300D\u3067\u59CB\u3081\u3066\u304F\u3060\u3055\u3044\u3002" : "\u95A2\u6570\u672C\u4F53\u306F\u300C\u795E\u795E\u795E\u300D\u304B\u300C{\u300D\u3067\u59CB\u3081\u3066\u304F\u3060\u3055\u3044\u3002");
+      const skip = emit(14, t);
+      definitions.set(n.lexeme, functions.length);
+      functions.push({ pc: code.length, arity: params.size });
+      const body = expression(params);
+      const end2 = expect(inKamiBody ? kami : "}");
+      inKamiBody = false;
+      emit(23, end2);
+      patch(skip, code.length);
+      ast.children.push(make("\u95A2\u6570 \xB7 " + n.lexeme, "function", [make("\u5F15\u6570 \xB7 " + names.map((n2) => n2.lexeme).join(", "), "parameters"), body]));
+    } else if (t.lexeme === "\u09EA\u09EA\u09EA") {
+      const close = opening(), value = expression(/* @__PURE__ */ new Map());
+      expect(close);
+      emit(24, t);
+      ast.children.push(make("\u7D50\u679C\u3092\u8868\u793A", "instruction", [value]));
+    } else fail(t, "\u95A2\u6570\u306E\u5B9A\u7FA9\u300C\u30DE\u30B8\u540D\u524D\u795E\u5F15\u6570\u795E{\u5F0F}\u300D\u304B\u3001\u8868\u793A\u300C\u09EA\u09EA\u09EA\u795E\u5F0F\u795E\u300D\u3092\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002");
+  }
+  for (const { token, pc, arity } of calls) {
+    const id = definitions.get(token.lexeme);
+    if (id === void 0) fail(token, "\u95A2\u6570\u306F\u5B9A\u7FA9\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002");
+    if (functions[id].arity !== arity) fail(token, `\u5F15\u6570\u306F${functions[id].arity}\u500B\u5FC5\u8981\u3067\u3059\u3002`);
+    patch(pc, id);
+  }
+  return {
+    code: Uint8Array.from(code),
+    locations,
+    literals: [],
+    functions,
+    ...sourceMap ? { sourceCommands } : {},
+    ...analysis ? { ast, tokens } : {}
+  };
+}
+
+// ../dist/8888/engine.mjs
+var instructions = [
+  "\u30BB\u30EB\u306E\u5024\u3092 +1",
+  "\u30BB\u30EB\u306E\u5024\u3092 \u22121",
+  "\u53F3\u306E\u30BB\u30EB\u3078",
+  "\u5DE6\u306E\u30BB\u30EB\u3078",
+  "\u5024\u3092\u51FA\u529B",
+  "\u5024\u304C 0 \u306A\u3089\u30EB\u30FC\u30D7\u3092\u98DB\u3070\u3059",
+  "\u5024\u304C 0 \u3067\u306A\u3051\u308C\u3070\u30EB\u30FC\u30D7\u306B\u623B\u308B",
+  "\u5024\u3092 0 \u306B\u3059\u308B",
+  "\u5024\u3092\u30BB\u30C3\u30C8",
+  "\u5DE6\u306E\u5024\u3068\u3057\u3066\u4FDD\u5B58",
+  "\u4FDD\u5B58\u3057\u305F\u5024 + \u73FE\u5728\u5024",
+  "\u4FDD\u5B58\u3057\u305F\u5024 \u2212 \u73FE\u5728\u5024",
+  "ASCII\u6587\u5B57\u3092\u51FA\u529B",
+  "\u95A2\u6570\u5BA3\u8A00\u3092\u98DB\u3070\u3059",
+  "\u547C\u3073\u51FA\u3057\u5143\u306B\u623B\u308B",
+  "\u95A2\u6570\u3092\u547C\u3076",
+  "\u6587\u5B57\u5217\u3092\u51FA\u529B",
+  ...expressionInstructions
+];
+var keywords = new Map(["set", "push", "add", "sub", "char", "fn", "end", "call"].map((key, i) => [key, i + 9]));
+keywords.set("\u30DE\u30B8", keywords.get("fn"));
+keywords.set("\u3081\u3063\u3061\u3083", keywords.get("call"));
+keywords.set("\u795E", keywords.get("end"));
+var width = 3;
+var maxInstructions = 4096;
+var previousCodes = ["8\u09EA8", "8\u0B6A8", "\u09EA8\u0B6A", "\u0B6A8\u09EA", "8\u09EA\u0B6A", "\u09EA\u0B6A8", "\u0B6A\u09EA8", "\u0B6A\u0B6A8", "\u09EA8\u09EA", "\u0B6A8\u0B6A", "8\u0B6A\u09EA", "\u09EA\u09EA8", "8\u0B6A\u0B6A"];
+var compactCodes = ["8\u09EA8", "8\u0B6A8", "\u0B6A\u09EA\u09EA", "\u0B6A\u09EA\u0B6A", "\u09EA\u09EA\u09EA", "\u0B6A\u0B6A\u09EA", "\u0B6A\u0B6A\u0B6A", "888", "\u09EA8\u09EA", "\u09EA\u0B6A\u09EA", "88\u09EA", "88\u0B6A", "\u09EA\u09EA\u0B6A"];
+var compactOpcodes = new Map(previousCodes.map((code, i) => [code, i]));
+for (const [i, code] of compactCodes.entries()) {
+  if (compactOpcodes.has(code) && compactOpcodes.get(code) !== i) {
+    throw new Error("Conflicting compact opcode: " + code);
+  }
+  compactOpcodes.set(code, i);
+}
+var commandTable = [
+  [10, "\u8DB3\u3059", "\u795E2\u795E3\u795E"],
+  [11, "\u5F15\u304F", "\u795E5\u795E2\u795E"],
+  [8, "\u5024\u3092\u5165\u308C\u308B", "\u795E8\u795E"],
+  [4, "\u8868\u793A", "\u795E\u3053\u3093\u306B\u3061\u306F\u795E"]
+].map(([i, label, suffix]) => [compactCodes[i], label, compactCodes[i] + suffix]);
+var commandGroups = [
+  ["8\uFF1A\u8A08\u7B97", [0, 1, 7, 10, 11]],
+  ["\u09EA\uFF1A\u5024", [8, 9, 4, 12]],
+  ["\u0B6A\uFF1A\u79FB\u52D5\u30FB\u30EB\u30FC\u30D7", [2, 3, 5, 6]]
+].map(([title, indices]) => [title, indices.map((i) => [
+  compactCodes[i],
+  { 4: "\u6570\u307E\u305F\u306F\u6587\u5B57\u3092\u8868\u793A", 7: "0\u306B\u3059\u308B", 8: "\u5024\u3092\u5165\u308C\u308B", 9: "\u5024\u3092\u4FDD\u5B58", 10: "\u8DB3\u3059", 11: "\u5F15\u304F" }[i] ?? instructions[i]
+])]);
+function* legacyTokens(source) {
+  const lines = source.split(/\r\n?|\n/u);
+  let commentStart = null;
+  for (const [row, line] of lines.entries()) {
+    let offset = 0, column = 1;
+    for (const match of line.matchAll(/👏|(?:(?!👏)\S)+/gu)) {
+      column += Array.from(line.slice(offset, match.index)).length;
+      offset = match.index;
+      const token = match[0], pos = `${row + 1}\u884C ${column}\u5217`;
+      if (token === "\u{1F44F}") {
+        commentStart = commentStart === null ? pos : null;
+      } else if (commentStart === null) {
+        yield { token, pos };
+      }
+    }
+  }
+  if (commentStart !== null) throw new Error(`${commentStart}\uFF1A\u30B3\u30E1\u30F3\u30C8\u3092\u9589\u3058\u308B\u300C\u{1F44F}\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+}
+function compactReader(source) {
+  let cursor = 0, row = 1, column = 1;
+  const position = () => `${row}\u884C ${column}\u5217`;
+  const advance = (end2) => {
+    const lines = source.slice(cursor, end2).split(/\r\n?|\n/u);
+    const width3 = Array.from(lines.at(-1)).length;
+    row += lines.length - 1;
+    column = lines.length === 1 ? column + width3 : width3 + 1;
+    cursor = end2;
+  };
+  function skip() {
+    const whitespace = /\s+/uy;
+    for (; ; ) {
+      whitespace.lastIndex = cursor;
+      if (whitespace.test(source)) advance(whitespace.lastIndex);
+      if (!source.startsWith("\u{1F44F}", cursor)) return;
+      const closing2 = source.indexOf("\u{1F44F}", cursor + 2);
+      if (closing2 < 0) throw new Error(`${position()}\uFF1A\u30B3\u30E1\u30F3\u30C8\u3092\u9589\u3058\u308B\u300C\u{1F44F}\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+      advance(closing2 + 2);
+    }
+  }
+  return {
+    skip,
+    position,
+    advance,
+    get cursor() {
+      return cursor;
+    },
+    starts(text) {
+      return source.startsWith(text, cursor);
+    },
+    atQuote() {
+      skip();
+      return source[cursor] === '"';
+    },
+    declaration() {
+      return /^マジ\s*([\p{L}_][\p{L}\p{N}_]{0,31})\s*\{/u.exec(source.slice(cursor));
+    },
+    invocation() {
+      return /^めっちゃ\s*\{\s*([\p{L}_][\p{L}\p{N}_]{0,31})\s*\}/u.exec(source.slice(cursor));
+    },
+    atGod() {
+      skip();
+      return source[cursor] === "\u795E";
+    },
+    godFields(count, label) {
+      skip();
+      const pos = position();
+      if (source[cursor] !== "\u795E") throw new Error(`${pos}\uFF1A${label}\u3092\u300C\u795E\u300D\u3067\u56F2\u3093\u3067\u304F\u3060\u3055\u3044\u3002`);
+      const fields = [];
+      let from = cursor + 1;
+      for (let n = 0; n < count; n++) {
+        let end2 = from, token = "";
+        for (; end2 < source.length && source[end2] !== "\u795E"; end2++) {
+          if (source[end2] === "\\" && ["\u795E", "\\"].includes(source[end2 + 1])) end2++;
+          token += source[end2];
+        }
+        if (end2 === source.length) throw new Error(`${pos}\uFF1A${label}\u3092\u9589\u3058\u308B\u300C\u795E\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+        fields.push({ token, pos });
+        from = end2 + 1;
+      }
+      advance(from);
+      return fields;
+    },
+    quoted(label) {
+      skip();
+      const pos = position();
+      const pattern = /"(?:[^"\\\r\n]|\\[^\r\n])*"/uy;
+      pattern.lastIndex = cursor;
+      const raw = pattern.exec(source)?.[0];
+      if (!raw) throw new Error(`${pos}\uFF1A${label}\u3092\u534A\u89D2\u306E " \u3067\u56F2\u3093\u3067\u304F\u3060\u3055\u3044\u3002`);
+      let token;
+      try {
+        token = JSON.parse(raw);
+      } catch {
+        throw new Error(`${pos}\uFF1A\u6587\u5B57\u5217\u306E\u30A8\u30B9\u30B1\u30FC\u30D7\u304C\u6B63\u3057\u304F\u3042\u308A\u307E\u305B\u3093\u3002`);
+      }
+      advance(pattern.lastIndex);
+      return { token, pos };
+    }
+  };
+}
+function* compactTokens(source, braces) {
+  const r = compactReader(source);
+  while (true) {
+    r.skip();
+    if (r.cursor === source.length) return;
+    const pos = r.position(), start = r.cursor;
+    const original = () => source.slice(start, r.cursor);
+    if (r.starts(braces ? "}" : "\u795E")) {
+      r.advance(r.cursor + 1);
+      yield { token: "\u795E", pos, original: original() };
+      continue;
+    }
+    const word3 = r.starts("\u30DE\u30B8") ? "\u30DE\u30B8" : r.starts("\u3081\u3063\u3061\u3083") ? "\u3081\u3063\u3061\u3083" : null;
+    if (word3 && braces) {
+      const match = word3 === "\u30DE\u30B8" ? r.declaration() : r.invocation();
+      if (!match) throw new Error(`${pos}\uFF1A\u95A2\u6570\u306F\u300C\u30DE\u30B8\u540D\u524D{\u2026}\u300D\u3067\u5BA3\u8A00\u3057\u3001\u300C\u3081\u3063\u3061\u3083{\u540D\u524D}\u300D\u3067\u547C\u3073\u307E\u3059\u3002`);
+      r.advance(r.cursor + match[0].length);
+      yield { token: word3, pos, original: original() };
+      yield { token: match[1], pos };
+      continue;
+    }
+    if (word3) {
+      r.advance(r.cursor + word3.length);
+      const name = r.quoted("\u95A2\u6570\u540D");
+      yield { token: word3, pos, original: original() };
+      yield name;
+      continue;
+    }
+    const code = source.slice(r.cursor, r.cursor + 3), i = compactOpcodes.get(code);
+    if (i === void 0) throw new Error(`${pos}\uFF1A\u4E0D\u660E\u306A\u547D\u4EE4\u3067\u3059\u3002\u547D\u4EE4\u306F3\u6587\u5B57\u305A\u3064\u3001\u547D\u4EE4\u8868\u3069\u304A\u308A\u306B\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+    r.advance(r.cursor + 3);
+    const atValue = () => braces ? r.atGod() : r.atQuote();
+    if (i === 4 && atValue()) {
+      const literal = braces ? r.godFields(1, "\u8868\u793A\u3059\u308B\u6587\u5B57")[0] : r.quoted("\u8868\u793A\u3059\u308B\u6587\u5B57");
+      yield { literal: literal.token, pos, original: original() };
+      continue;
+    }
+    let text = code;
+    if ((i === 10 || i === 11) && atValue()) {
+      const [left, right] = braces ? r.godFields(2, "\u5DE6\u3068\u53F3\u306E\u6570") : [r.quoted("\u5DE6\u306E\u6570"), r.quoted("\u53F3\u306E\u6570")];
+      if (braces) {
+        left.token = left.token.trim();
+        right.token = right.token.trim();
+      }
+      text = original();
+      yield { token: "set", pos, original: text };
+      yield left;
+      yield { token: "push", pos, original: text };
+      yield { token: "set", pos, original: text };
+      yield right;
+    }
+    if (i === 8) {
+      const value = braces ? r.godFields(1, "\u6570")[0] : r.quoted("\u6570");
+      if (braces) value.token = value.token.trim();
+      yield { token: "set", pos, original: original() };
+      yield value;
+      continue;
+    }
+    yield { token: i < 8 ? "8".repeat(i + 1) : ["set", "push", "add", "sub", "char"][i - 8], pos, original: text };
+  }
+}
+function compactMode(source) {
+  const r = compactReader(source);
+  r.skip();
+  const word3 = r.starts("\u30DE\u30B8") ? "\u30DE\u30B8" : r.starts("\u3081\u3063\u3061\u3083") ? "\u3081\u3063\u3061\u3083" : null;
+  if (!word3) return null;
+  if (r.declaration() || r.invocation()) return "braces";
+  r.advance(r.cursor + word3.length);
+  if (r.atQuote()) return "quotes";
+  if (word3 === "\u3081\u3063\u3061\u3083" && r.starts("{")) return "braces";
+  return null;
+}
+function compile(source, { sourceMap = false, analysis = false } = {}) {
+  if (source.length > 16384) throw new Error("\u5165\u529B\u306F16,384\u6587\u5B57\u307E\u3067\u3067\u3059\u3002");
+  const style = expressionStyle(source);
+  if (style === "classic") return compileExpressions(source, { sourceMap, analysis }, style);
+  if (style === "singleKami") {
+    const reader = compactReader(source);
+    reader.skip();
+    if (reader.declaration()) {
+      try {
+        return compileLegacy(source, { sourceMap, analysis });
+      } catch {
+      }
+    }
+    return compileExpressions(source, { sourceMap, analysis }, style);
+  }
+  return compileLegacy(source, { sourceMap, analysis });
+}
+function compileLegacy(source, { sourceMap, analysis }) {
+  const code = [], locations = [], loops = [], literals = [];
+  const sourceCommands = sourceMap ? [] : null;
+  const ast = analysis ? { kind: "program", label: "\u30D7\u30ED\u30B0\u30E9\u30E0", children: [] } : null;
+  const analyzedTokens = analysis ? [] : null;
+  const parents = ast ? [ast] : null;
+  let omittedDepth = 0;
+  let node;
+  function setTarget(pc, target) {
+    code[pc + 1] = target & 255;
+    code[pc + 2] = target >>> 8;
+  }
+  const definitions = /* @__PURE__ */ new Map(), calls = [];
+  let pending = null, active = null;
+  const mode = compactMode(source);
+  const tokens = mode ? compactTokens(source, mode === "braces") : legacyTokens(source);
+  for (const { token, pos, literal, original } of tokens) {
+    if (analyzedTokens) {
+      const [line, column] = pos.match(/\d+/gu).map(Number);
+      analyzedTokens.push({
+        lexeme: literal === void 0 ? token : JSON.stringify(literal),
+        kind: pending ? pending.op === 9 ? "\u6570\u5024" : "\u95A2\u6570\u540D" : literal === void 0 ? "\u547D\u4EE4" : "\u6587\u5B57\u5217",
+        line,
+        column
+      });
+    }
+    if (pending !== null) {
+      const { op: op2, pc: pc2 } = pending;
+      pending = null;
+      if (node) node.label += " \xB7 " + token;
+      if (sourceCommands && !mode) sourceCommands[pc2 / width] += " " + token;
+      if (op2 === 9) {
+        if (typeof token !== "string" || !/^[0-9]{1,3}$/u.test(token) || Number(token) > 255) {
+          throw new Error(`${pos}\uFF1Aset \u306B\u306F0\u301C255\u306E\u6574\u6570\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
+        }
+        setTarget(pc2, Number(token));
+      } else {
+        if (typeof token !== "string" || !/^[\p{L}_][\p{L}\p{N}_]{0,31}$/u.test(token)) {
+          throw new Error(`${pos}\uFF1A\u95A2\u6570\u540D\u306F\u6587\u5B57\u304B _ \u3067\u59CB\u3081\u300132\u6587\u5B57\u4EE5\u5185\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
+        }
+        if (op2 === 14) {
+          if (definitions.has(token)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u300C${token}\u300D\u306F\u5B9A\u7FA9\u6E08\u307F\u3067\u3059\u3002`);
+          definitions.set(token, pc2 + width);
+          active = { pc: pc2, name: token };
+        } else {
+          calls.push({ pc: pc2, name: token, pos });
+        }
+      }
+      continue;
+    }
+    const op = literal !== void 0 ? 17 : /^[8৪୪]{1,8}$/u.test(token) ? token.length : keywords.get(token);
+    if (op === void 0) {
+      throw new Error(`${pos}\uFF1A\u4E0D\u660E\u306A\u547D\u4EE4\u3067\u3059\u3002\u300C8\u300D\u300C\u09EA\u300D\u300C\u0B6A\u300D\u3092\u5408\u308F\u305B\u305F1\u301C8\u6587\u5B57\u304B\u3001\u547D\u4EE4\u8868\u306E\u30AD\u30FC\u30EF\u30FC\u30C9\u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002`);
+    }
+    if (locations.length === maxInstructions) throw new Error("\u547D\u4EE4\u306F4,096\u500B\u307E\u3067\u3067\u3059\u3002");
+    if (parents) {
+      if (op === 7 || op === 15) {
+        if (omittedDepth) omittedDepth--;
+        else if (parents.length > 1) parents.pop();
+        node = null;
+      } else {
+        const isGroup = op === 6 || op === 14;
+        node = {
+          kind: op === 6 ? "loop" : op === 14 ? "function" : "instruction",
+          label: instructions[op - 1] + (literal === void 0 ? "" : " \xB7 " + JSON.stringify(literal)),
+          children: []
+        };
+        if (!omittedDepth) parents.at(-1).children.push(node);
+        if (isGroup) {
+          if (parents.length < 64 && !omittedDepth) parents.push(node);
+          else {
+            if (!omittedDepth) node.children.push({ label: "\u3053\u3053\u3088\u308A\u6DF1\u3044\u69CB\u9020\u306F\u8868\u793A\u3092\u7701\u7565", children: [] });
+            omittedDepth++;
+          }
+        }
+      }
+    }
+    const pc = code.length;
+    code.push(op, 0, 0);
+    locations.push(pos);
+    if (sourceCommands) sourceCommands.push(original ?? token);
+    if (op === 17) {
+      setTarget(pc, literals.length);
+      literals.push(literal);
+    }
+    if (op === 14 && (active !== null || loops.length)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u5BA3\u8A00\u306F\u95A2\u6570\u3084\u30EB\u30FC\u30D7\u306E\u5916\u306B\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+    if (op === 9 || op === 14 || op === 16) pending = { op, pc, pos, token };
+    if (op === 15) {
+      if (active === null) throw new Error(`${pos}\uFF1A${token} \u306B\u5BFE\u5FDC\u3059\u308B\u95A2\u6570\u5BA3\u8A00\uFF08\u30DE\u30B8\uFF09\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+      if (loops.length) throw new Error(`${pos}\uFF1A\u95A2\u6570\u5185\u306E\u30EB\u30FC\u30D7\u304C\u9589\u3058\u3066\u3044\u307E\u305B\u3093\u3002`);
+      setTarget(active.pc, pc + width);
+      active = null;
+    }
+    if (op === 6) loops.push(pc);
+    if (op !== 7) continue;
+    const open = loops.pop();
+    if (open === void 0) throw new Error(`${pos}\uFF1A\u5BFE\u5FDC\u3059\u308B\u30EB\u30FC\u30D7\u958B\u59CB\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+    setTarget(open, pc + width);
+    setTarget(pc, open + width);
+  }
+  if (pending !== null) throw new Error(`${pending.pos}\uFF1A${pending.token} \u306E\u5F8C\u306B${pending.op === 9 ? "\u5024" : "\u95A2\u6570\u540D"}\u3092\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+  if (loops.length) throw new Error(`${locations[loops.at(-1) / width]}\uFF1A\u30EB\u30FC\u30D7\u304C\u9589\u3058\u3066\u3044\u307E\u305B\u3093\u3002`);
+  if (active !== null) throw new Error(`${locations[active.pc / width]}\uFF1A\u95A2\u6570\u300C${active.name}\u300D\u3092\u9589\u3058\u308B${mode === "braces" ? "\u300C}\u300D" : "\u300C\u795E\u300D\uFF08end\uFF09"}\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+  for (const { pc, name, pos } of calls) {
+    if (!definitions.has(name)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u300C${name}\u300D\u304C\u5B9A\u7FA9\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002`);
+    setTarget(pc, definitions.get(name));
+  }
+  return { code: Uint8Array.from(code), locations, literals, ...sourceCommands ? { sourceCommands } : {}, ...analysis ? { ast, tokens: analyzedTokens } : {} };
+}
+
+// ../dist/8888/engine.mjs?v=kami-parens-1
+var instructions2 = [
+  "\u30BB\u30EB\u306E\u5024\u3092 +1",
+  "\u30BB\u30EB\u306E\u5024\u3092 \u22121",
+  "\u53F3\u306E\u30BB\u30EB\u3078",
+  "\u5DE6\u306E\u30BB\u30EB\u3078",
+  "\u5024\u3092\u51FA\u529B",
+  "\u5024\u304C 0 \u306A\u3089\u30EB\u30FC\u30D7\u3092\u98DB\u3070\u3059",
+  "\u5024\u304C 0 \u3067\u306A\u3051\u308C\u3070\u30EB\u30FC\u30D7\u306B\u623B\u308B",
+  "\u5024\u3092 0 \u306B\u3059\u308B",
+  "\u5024\u3092\u30BB\u30C3\u30C8",
+  "\u5DE6\u306E\u5024\u3068\u3057\u3066\u4FDD\u5B58",
+  "\u4FDD\u5B58\u3057\u305F\u5024 + \u73FE\u5728\u5024",
+  "\u4FDD\u5B58\u3057\u305F\u5024 \u2212 \u73FE\u5728\u5024",
+  "ASCII\u6587\u5B57\u3092\u51FA\u529B",
+  "\u95A2\u6570\u5BA3\u8A00\u3092\u98DB\u3070\u3059",
+  "\u547C\u3073\u51FA\u3057\u5143\u306B\u623B\u308B",
+  "\u95A2\u6570\u3092\u547C\u3076",
+  "\u6587\u5B57\u5217\u3092\u51FA\u529B",
+  ...expressionInstructions
+];
+var keywords2 = new Map(["set", "push", "add", "sub", "char", "fn", "end", "call"].map((key, i) => [key, i + 9]));
+keywords2.set("\u30DE\u30B8", keywords2.get("fn"));
+keywords2.set("\u3081\u3063\u3061\u3083", keywords2.get("call"));
+keywords2.set("\u795E", keywords2.get("end"));
+var width2 = 3;
+var maxInstructions2 = 4096;
+var previousCodes2 = ["8\u09EA8", "8\u0B6A8", "\u09EA8\u0B6A", "\u0B6A8\u09EA", "8\u09EA\u0B6A", "\u09EA\u0B6A8", "\u0B6A\u09EA8", "\u0B6A\u0B6A8", "\u09EA8\u09EA", "\u0B6A8\u0B6A", "8\u0B6A\u09EA", "\u09EA\u09EA8", "8\u0B6A\u0B6A"];
+var compactCodes2 = ["8\u09EA8", "8\u0B6A8", "\u0B6A\u09EA\u09EA", "\u0B6A\u09EA\u0B6A", "\u09EA\u09EA\u09EA", "\u0B6A\u0B6A\u09EA", "\u0B6A\u0B6A\u0B6A", "888", "\u09EA8\u09EA", "\u09EA\u0B6A\u09EA", "88\u09EA", "88\u0B6A", "\u09EA\u09EA\u0B6A"];
+var compactOpcodes2 = new Map(previousCodes2.map((code, i) => [code, i]));
+for (const [i, code] of compactCodes2.entries()) {
+  if (compactOpcodes2.has(code) && compactOpcodes2.get(code) !== i) {
+    throw new Error("Conflicting compact opcode: " + code);
+  }
+  compactOpcodes2.set(code, i);
+}
+var commandTable2 = [
+  [10, "\u8DB3\u3059", "\u795E2\u795E3\u795E"],
+  [11, "\u5F15\u304F", "\u795E5\u795E2\u795E"],
+  [8, "\u5024\u3092\u5165\u308C\u308B", "\u795E8\u795E"],
+  [4, "\u8868\u793A", "\u795E\u3053\u3093\u306B\u3061\u306F\u795E"]
+].map(([i, label, suffix]) => [compactCodes2[i], label, compactCodes2[i] + suffix]);
+var commandGroups2 = [
+  ["8\uFF1A\u8A08\u7B97", [0, 1, 7, 10, 11]],
+  ["\u09EA\uFF1A\u5024", [8, 9, 4, 12]],
+  ["\u0B6A\uFF1A\u79FB\u52D5\u30FB\u30EB\u30FC\u30D7", [2, 3, 5, 6]]
+].map(([title, indices]) => [title, indices.map((i) => [
+  compactCodes2[i],
+  { 4: "\u6570\u307E\u305F\u306F\u6587\u5B57\u3092\u8868\u793A", 7: "0\u306B\u3059\u308B", 8: "\u5024\u3092\u5165\u308C\u308B", 9: "\u5024\u3092\u4FDD\u5B58", 10: "\u8DB3\u3059", 11: "\u5F15\u304F" }[i] ?? instructions2[i]
+])]);
+function* legacyTokens2(source) {
+  const lines = source.split(/\r\n?|\n/u);
+  let commentStart = null;
+  for (const [row, line] of lines.entries()) {
+    let offset = 0, column = 1;
+    for (const match of line.matchAll(/👏|(?:(?!👏)\S)+/gu)) {
+      column += Array.from(line.slice(offset, match.index)).length;
+      offset = match.index;
+      const token = match[0], pos = `${row + 1}\u884C ${column}\u5217`;
+      if (token === "\u{1F44F}") {
+        commentStart = commentStart === null ? pos : null;
+      } else if (commentStart === null) {
+        yield { token, pos };
+      }
+    }
+  }
+  if (commentStart !== null) throw new Error(`${commentStart}\uFF1A\u30B3\u30E1\u30F3\u30C8\u3092\u9589\u3058\u308B\u300C\u{1F44F}\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+}
+function compactReader2(source) {
+  let cursor = 0, row = 1, column = 1;
+  const position = () => `${row}\u884C ${column}\u5217`;
+  const advance = (end2) => {
+    const lines = source.slice(cursor, end2).split(/\r\n?|\n/u);
+    const width3 = Array.from(lines.at(-1)).length;
+    row += lines.length - 1;
+    column = lines.length === 1 ? column + width3 : width3 + 1;
+    cursor = end2;
+  };
+  function skip() {
+    const whitespace = /\s+/uy;
+    for (; ; ) {
+      whitespace.lastIndex = cursor;
+      if (whitespace.test(source)) advance(whitespace.lastIndex);
+      if (!source.startsWith("\u{1F44F}", cursor)) return;
+      const closing2 = source.indexOf("\u{1F44F}", cursor + 2);
+      if (closing2 < 0) throw new Error(`${position()}\uFF1A\u30B3\u30E1\u30F3\u30C8\u3092\u9589\u3058\u308B\u300C\u{1F44F}\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+      advance(closing2 + 2);
+    }
+  }
+  return {
+    skip,
+    position,
+    advance,
+    get cursor() {
+      return cursor;
+    },
+    starts(text) {
+      return source.startsWith(text, cursor);
+    },
+    atQuote() {
+      skip();
+      return source[cursor] === '"';
+    },
+    declaration() {
+      return /^マジ\s*([\p{L}_][\p{L}\p{N}_]{0,31})\s*\{/u.exec(source.slice(cursor));
+    },
+    invocation() {
+      return /^めっちゃ\s*\{\s*([\p{L}_][\p{L}\p{N}_]{0,31})\s*\}/u.exec(source.slice(cursor));
+    },
+    atGod() {
+      skip();
+      return source[cursor] === "\u795E";
+    },
+    godFields(count, label) {
+      skip();
+      const pos = position();
+      if (source[cursor] !== "\u795E") throw new Error(`${pos}\uFF1A${label}\u3092\u300C\u795E\u300D\u3067\u56F2\u3093\u3067\u304F\u3060\u3055\u3044\u3002`);
+      const fields = [];
+      let from = cursor + 1;
+      for (let n = 0; n < count; n++) {
+        let end2 = from, token = "";
+        for (; end2 < source.length && source[end2] !== "\u795E"; end2++) {
+          if (source[end2] === "\\" && ["\u795E", "\\"].includes(source[end2 + 1])) end2++;
+          token += source[end2];
+        }
+        if (end2 === source.length) throw new Error(`${pos}\uFF1A${label}\u3092\u9589\u3058\u308B\u300C\u795E\u300D\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+        fields.push({ token, pos });
+        from = end2 + 1;
+      }
+      advance(from);
+      return fields;
+    },
+    quoted(label) {
+      skip();
+      const pos = position();
+      const pattern = /"(?:[^"\\\r\n]|\\[^\r\n])*"/uy;
+      pattern.lastIndex = cursor;
+      const raw = pattern.exec(source)?.[0];
+      if (!raw) throw new Error(`${pos}\uFF1A${label}\u3092\u534A\u89D2\u306E " \u3067\u56F2\u3093\u3067\u304F\u3060\u3055\u3044\u3002`);
+      let token;
+      try {
+        token = JSON.parse(raw);
+      } catch {
+        throw new Error(`${pos}\uFF1A\u6587\u5B57\u5217\u306E\u30A8\u30B9\u30B1\u30FC\u30D7\u304C\u6B63\u3057\u304F\u3042\u308A\u307E\u305B\u3093\u3002`);
+      }
+      advance(pattern.lastIndex);
+      return { token, pos };
+    }
+  };
+}
+function* compactTokens2(source, braces) {
+  const r = compactReader2(source);
+  while (true) {
+    r.skip();
+    if (r.cursor === source.length) return;
+    const pos = r.position(), start = r.cursor;
+    const original = () => source.slice(start, r.cursor);
+    if (r.starts(braces ? "}" : "\u795E")) {
+      r.advance(r.cursor + 1);
+      yield { token: "\u795E", pos, original: original() };
+      continue;
+    }
+    const word3 = r.starts("\u30DE\u30B8") ? "\u30DE\u30B8" : r.starts("\u3081\u3063\u3061\u3083") ? "\u3081\u3063\u3061\u3083" : null;
+    if (word3 && braces) {
+      const match = word3 === "\u30DE\u30B8" ? r.declaration() : r.invocation();
+      if (!match) throw new Error(`${pos}\uFF1A\u95A2\u6570\u306F\u300C\u30DE\u30B8\u540D\u524D{\u2026}\u300D\u3067\u5BA3\u8A00\u3057\u3001\u300C\u3081\u3063\u3061\u3083{\u540D\u524D}\u300D\u3067\u547C\u3073\u307E\u3059\u3002`);
+      r.advance(r.cursor + match[0].length);
+      yield { token: word3, pos, original: original() };
+      yield { token: match[1], pos };
+      continue;
+    }
+    if (word3) {
+      r.advance(r.cursor + word3.length);
+      const name = r.quoted("\u95A2\u6570\u540D");
+      yield { token: word3, pos, original: original() };
+      yield name;
+      continue;
+    }
+    const code = source.slice(r.cursor, r.cursor + 3), i = compactOpcodes2.get(code);
+    if (i === void 0) throw new Error(`${pos}\uFF1A\u4E0D\u660E\u306A\u547D\u4EE4\u3067\u3059\u3002\u547D\u4EE4\u306F3\u6587\u5B57\u305A\u3064\u3001\u547D\u4EE4\u8868\u3069\u304A\u308A\u306B\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+    r.advance(r.cursor + 3);
+    const atValue = () => braces ? r.atGod() : r.atQuote();
+    if (i === 4 && atValue()) {
+      const literal = braces ? r.godFields(1, "\u8868\u793A\u3059\u308B\u6587\u5B57")[0] : r.quoted("\u8868\u793A\u3059\u308B\u6587\u5B57");
+      yield { literal: literal.token, pos, original: original() };
+      continue;
+    }
+    let text = code;
+    if ((i === 10 || i === 11) && atValue()) {
+      const [left, right] = braces ? r.godFields(2, "\u5DE6\u3068\u53F3\u306E\u6570") : [r.quoted("\u5DE6\u306E\u6570"), r.quoted("\u53F3\u306E\u6570")];
+      if (braces) {
+        left.token = left.token.trim();
+        right.token = right.token.trim();
+      }
+      text = original();
+      yield { token: "set", pos, original: text };
+      yield left;
+      yield { token: "push", pos, original: text };
+      yield { token: "set", pos, original: text };
+      yield right;
+    }
+    if (i === 8) {
+      const value = braces ? r.godFields(1, "\u6570")[0] : r.quoted("\u6570");
+      if (braces) value.token = value.token.trim();
+      yield { token: "set", pos, original: original() };
+      yield value;
+      continue;
+    }
+    yield { token: i < 8 ? "8".repeat(i + 1) : ["set", "push", "add", "sub", "char"][i - 8], pos, original: text };
+  }
+}
+function compactMode2(source) {
+  const r = compactReader2(source);
+  r.skip();
+  const word3 = r.starts("\u30DE\u30B8") ? "\u30DE\u30B8" : r.starts("\u3081\u3063\u3061\u3083") ? "\u3081\u3063\u3061\u3083" : null;
+  if (!word3) return null;
+  if (r.declaration() || r.invocation()) return "braces";
+  r.advance(r.cursor + word3.length);
+  if (r.atQuote()) return "quotes";
+  if (word3 === "\u3081\u3063\u3061\u3083" && r.starts("{")) return "braces";
+  return null;
+}
+function compile2(source, { sourceMap = false, analysis = false } = {}) {
+  if (source.length > 16384) throw new Error("\u5165\u529B\u306F16,384\u6587\u5B57\u307E\u3067\u3067\u3059\u3002");
+  const style = expressionStyle(source);
+  if (style === "classic") return compileExpressions(source, { sourceMap, analysis }, style);
+  if (style === "singleKami") {
+    const reader = compactReader2(source);
+    reader.skip();
+    if (reader.declaration()) {
+      try {
+        return compileLegacy2(source, { sourceMap, analysis });
+      } catch {
+      }
+    }
+    return compileExpressions(source, { sourceMap, analysis }, style);
+  }
+  return compileLegacy2(source, { sourceMap, analysis });
+}
+function compileLegacy2(source, { sourceMap, analysis }) {
+  const code = [], locations = [], loops = [], literals = [];
+  const sourceCommands = sourceMap ? [] : null;
+  const ast = analysis ? { kind: "program", label: "\u30D7\u30ED\u30B0\u30E9\u30E0", children: [] } : null;
+  const analyzedTokens = analysis ? [] : null;
+  const parents = ast ? [ast] : null;
+  let omittedDepth = 0;
+  let node;
+  function setTarget(pc, target) {
+    code[pc + 1] = target & 255;
+    code[pc + 2] = target >>> 8;
+  }
+  const definitions = /* @__PURE__ */ new Map(), calls = [];
+  let pending = null, active = null;
+  const mode = compactMode2(source);
+  const tokens = mode ? compactTokens2(source, mode === "braces") : legacyTokens2(source);
+  for (const { token, pos, literal, original } of tokens) {
+    if (analyzedTokens) {
+      const [line, column] = pos.match(/\d+/gu).map(Number);
+      analyzedTokens.push({
+        lexeme: literal === void 0 ? token : JSON.stringify(literal),
+        kind: pending ? pending.op === 9 ? "\u6570\u5024" : "\u95A2\u6570\u540D" : literal === void 0 ? "\u547D\u4EE4" : "\u6587\u5B57\u5217",
+        line,
+        column
+      });
+    }
+    if (pending !== null) {
+      const { op: op2, pc: pc2 } = pending;
+      pending = null;
+      if (node) node.label += " \xB7 " + token;
+      if (sourceCommands && !mode) sourceCommands[pc2 / width2] += " " + token;
+      if (op2 === 9) {
+        if (typeof token !== "string" || !/^[0-9]{1,3}$/u.test(token) || Number(token) > 255) {
+          throw new Error(`${pos}\uFF1Aset \u306B\u306F0\u301C255\u306E\u6574\u6570\u3092\u6307\u5B9A\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
+        }
+        setTarget(pc2, Number(token));
+      } else {
+        if (typeof token !== "string" || !/^[\p{L}_][\p{L}\p{N}_]{0,31}$/u.test(token)) {
+          throw new Error(`${pos}\uFF1A\u95A2\u6570\u540D\u306F\u6587\u5B57\u304B _ \u3067\u59CB\u3081\u300132\u6587\u5B57\u4EE5\u5185\u306B\u3057\u3066\u304F\u3060\u3055\u3044\u3002`);
+        }
+        if (op2 === 14) {
+          if (definitions.has(token)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u300C${token}\u300D\u306F\u5B9A\u7FA9\u6E08\u307F\u3067\u3059\u3002`);
+          definitions.set(token, pc2 + width2);
+          active = { pc: pc2, name: token };
+        } else {
+          calls.push({ pc: pc2, name: token, pos });
+        }
+      }
+      continue;
+    }
+    const op = literal !== void 0 ? 17 : /^[8৪୪]{1,8}$/u.test(token) ? token.length : keywords2.get(token);
+    if (op === void 0) {
+      throw new Error(`${pos}\uFF1A\u4E0D\u660E\u306A\u547D\u4EE4\u3067\u3059\u3002\u300C8\u300D\u300C\u09EA\u300D\u300C\u0B6A\u300D\u3092\u5408\u308F\u305B\u305F1\u301C8\u6587\u5B57\u304B\u3001\u547D\u4EE4\u8868\u306E\u30AD\u30FC\u30EF\u30FC\u30C9\u3092\u4F7F\u3063\u3066\u304F\u3060\u3055\u3044\u3002`);
+    }
+    if (locations.length === maxInstructions2) throw new Error("\u547D\u4EE4\u306F4,096\u500B\u307E\u3067\u3067\u3059\u3002");
+    if (parents) {
+      if (op === 7 || op === 15) {
+        if (omittedDepth) omittedDepth--;
+        else if (parents.length > 1) parents.pop();
+        node = null;
+      } else {
+        const isGroup = op === 6 || op === 14;
+        node = {
+          kind: op === 6 ? "loop" : op === 14 ? "function" : "instruction",
+          label: instructions2[op - 1] + (literal === void 0 ? "" : " \xB7 " + JSON.stringify(literal)),
+          children: []
+        };
+        if (!omittedDepth) parents.at(-1).children.push(node);
+        if (isGroup) {
+          if (parents.length < 64 && !omittedDepth) parents.push(node);
+          else {
+            if (!omittedDepth) node.children.push({ label: "\u3053\u3053\u3088\u308A\u6DF1\u3044\u69CB\u9020\u306F\u8868\u793A\u3092\u7701\u7565", children: [] });
+            omittedDepth++;
+          }
+        }
+      }
+    }
+    const pc = code.length;
+    code.push(op, 0, 0);
+    locations.push(pos);
+    if (sourceCommands) sourceCommands.push(original ?? token);
+    if (op === 17) {
+      setTarget(pc, literals.length);
+      literals.push(literal);
+    }
+    if (op === 14 && (active !== null || loops.length)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u5BA3\u8A00\u306F\u95A2\u6570\u3084\u30EB\u30FC\u30D7\u306E\u5916\u306B\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+    if (op === 9 || op === 14 || op === 16) pending = { op, pc, pos, token };
+    if (op === 15) {
+      if (active === null) throw new Error(`${pos}\uFF1A${token} \u306B\u5BFE\u5FDC\u3059\u308B\u95A2\u6570\u5BA3\u8A00\uFF08\u30DE\u30B8\uFF09\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+      if (loops.length) throw new Error(`${pos}\uFF1A\u95A2\u6570\u5185\u306E\u30EB\u30FC\u30D7\u304C\u9589\u3058\u3066\u3044\u307E\u305B\u3093\u3002`);
+      setTarget(active.pc, pc + width2);
+      active = null;
+    }
+    if (op === 6) loops.push(pc);
+    if (op !== 7) continue;
+    const open = loops.pop();
+    if (open === void 0) throw new Error(`${pos}\uFF1A\u5BFE\u5FDC\u3059\u308B\u30EB\u30FC\u30D7\u958B\u59CB\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+    setTarget(open, pc + width2);
+    setTarget(pc, open + width2);
+  }
+  if (pending !== null) throw new Error(`${pending.pos}\uFF1A${pending.token} \u306E\u5F8C\u306B${pending.op === 9 ? "\u5024" : "\u95A2\u6570\u540D"}\u3092\u66F8\u3044\u3066\u304F\u3060\u3055\u3044\u3002`);
+  if (loops.length) throw new Error(`${locations[loops.at(-1) / width2]}\uFF1A\u30EB\u30FC\u30D7\u304C\u9589\u3058\u3066\u3044\u307E\u305B\u3093\u3002`);
+  if (active !== null) throw new Error(`${locations[active.pc / width2]}\uFF1A\u95A2\u6570\u300C${active.name}\u300D\u3092\u9589\u3058\u308B${mode === "braces" ? "\u300C}\u300D" : "\u300C\u795E\u300D\uFF08end\uFF09"}\u304C\u3042\u308A\u307E\u305B\u3093\u3002`);
+  for (const { pc, name, pos } of calls) {
+    if (!definitions.has(name)) throw new Error(`${pos}\uFF1A\u95A2\u6570\u300C${name}\u300D\u304C\u5B9A\u7FA9\u3055\u308C\u3066\u3044\u307E\u305B\u3093\u3002`);
+    setTarget(pc, definitions.get(name));
+  }
+  return { code: Uint8Array.from(code), locations, literals, ...sourceCommands ? { sourceCommands } : {}, ...analysis ? { ast, tokens: analyzedTokens } : {} };
+}
+var debugLimit = 4096;
+function run({ code, locations, literals = [], functions }, { debug = false } = {}) {
+  const cells = new Uint8Array(256), output = [], trace = [];
+  const saved = [], returns = [], values = [], calls = [];
+  const valueState = () => ({ values: values.slice(-16), args: calls.at(-1)?.args ?? [], depth: calls.length });
+  const frames = debug ? [{ pointer: 0, next: 0, ...functions ? valueState() : {} }] : null;
+  let pointer = 0, pc = 0, steps = 0, outputChars = 0;
+  const fail = (message) => {
+    const error = new Error(`${locations[pc / width2]}\uFF1A${message}`);
+    if (frames) error.debug = { frames, steps, functional: Boolean(functions) };
+    throw error;
+  };
+  while (pc < code.length) {
+    if (steps === 1e5) fail("100,000\u30B9\u30C6\u30C3\u30D7\u3067\u505C\u6B62\u3057\u307E\u3057\u305F\u3002\u30EB\u30FC\u30D7\u3084\u95A2\u6570\u547C\u3073\u51FA\u3057\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+    const op = code[pc], target = code[pc + 1] + (code[pc + 2] << 8);
+    const previousPointer = pointer, previousValue = cells[pointer];
+    let next = pc + width2, emitted = null, leftValue;
+    switch (op) {
+      case 1:
+        cells[pointer]++;
+        break;
+      case 2:
+        cells[pointer]--;
+        break;
+      case 3:
+        pointer = pointer + 1 & 255;
+        break;
+      case 4:
+        pointer = pointer - 1 & 255;
+        break;
+      case 5:
+      case 13: {
+        const value = cells[pointer];
+        if (op === 13 && value !== 10 && (value < 32 || value > 126)) {
+          fail("char \u306FASCII\u306E\u8868\u793A\u6587\u5B57\uFF0832\u301C126\uFF09\u3068\u6539\u884C\uFF0810\uFF09\u306B\u5BFE\u5FDC\u3057\u3066\u3044\u307E\u3059\u3002");
+        }
+        emitted = op === 13 ? String.fromCharCode(value) : value;
+        break;
+      }
+      case 6:
+        if (!cells[pointer]) next = target;
+        break;
+      case 7:
+        if (cells[pointer]) next = target;
+        break;
+      case 8:
+        cells[pointer] = 0;
+        break;
+      case 9:
+        cells[pointer] = target;
+        break;
+      case 10:
+        if (saved.length === 256) fail("push \u3067\u4FDD\u5B58\u3067\u304D\u308B\u306E\u306F256\u500B\u307E\u3067\u3067\u3059\u3002");
+        saved.push(cells[pointer]);
+        break;
+      case 11:
+      case 12: {
+        if (!saved.length) fail("\u5148\u306B push \u3067\u5DE6\u306E\u5024\u3092\u4FDD\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002");
+        leftValue = saved.pop();
+        cells[pointer] = op === 11 ? leftValue + cells[pointer] : leftValue - cells[pointer];
+        break;
+      }
+      case 14:
+        next = target;
+        break;
+      case 15:
+        if (!returns.length) fail("end \u306B\u5BFE\u5FDC\u3059\u308B\u547C\u3073\u51FA\u3057\u304C\u3042\u308A\u307E\u305B\u3093\u3002");
+        next = returns.pop();
+        break;
+      case 16:
+        if (returns.length === 64) fail("\u95A2\u6570\u547C\u3073\u51FA\u3057\u306F64\u6BB5\u307E\u3067\u3067\u3059\u3002");
+        returns.push(next);
+        next = target;
+        break;
+      case 17:
+        emitted = literals[target];
+        break;
+      case 18:
+        values.push(target);
+        break;
+      case 19:
+        values.push(calls.at(-1).args[target]);
+        break;
+      case 20:
+      case 21: {
+        const right = values.pop(), left = values.pop();
+        values.push((op === 20 ? left + right : left - right) & 255);
+        break;
+      }
+      case 22: {
+        if (calls.length === 64) fail("\u95A2\u6570\u547C\u3073\u51FA\u3057\u306F64\u6BB5\u307E\u3067\u3067\u3059\u3002");
+        const fn = functions[target];
+        const base = values.length - fn.arity;
+        calls.push({ args: values.splice(base), base, next });
+        next = fn.pc;
+        break;
+      }
+      case 23: {
+        const call = calls.pop(), result = values.pop();
+        values.length = call.base;
+        values.push(result);
+        next = call.next;
+        break;
+      }
+      case 24:
+        emitted = values.pop();
+        break;
+      default:
+        throw new Error("\u4E0D\u660E\u306AVM\u547D\u4EE4\u3067\u3059\u3002");
+    }
+    if (emitted !== null) {
+      if (output.length === 4096) fail("\u51FA\u529B\u304C4,096\u500B\u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
+      outputChars += String(emitted).length;
+      if (outputChars > 16384) fail("\u51FA\u529B\u304C16,384\u6587\u5B57\u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
+      output.push(emitted);
+    }
+    if (trace.length < 48) trace.push({ pc, op, next, pointer, value: functions ? values.at(-1) : cells[pointer], emitted });
+    if (frames && steps < debugLimit) {
+      const to = cells[previousPointer];
+      frames.push({
+        pc,
+        op,
+        next,
+        pointer,
+        previousPointer,
+        source: locations[pc / width2],
+        before: previousValue,
+        after: to,
+        leftValue,
+        emitted,
+        ...functions ? valueState() : {},
+        change: previousValue === to ? null : { index: previousPointer, from: previousValue, to }
+      });
+    }
+    steps++;
+    pc = next;
+  }
+  return { output, trace, steps, pointer, cells, ...frames ? { debug: { frames, steps, functional: Boolean(functions) } } : {} };
+}
+var hex2 = (n, digits = 2) => n.toString(16).toUpperCase().padStart(digits, "0");
+
+// ../dist/8888/worker.mjs
+function execute8888(source, debug = false, program) {
+  const result = { ok: false, tokens: [], ast: null, output: "" };
+  try {
+    program ?? (program = compile2(source, { sourceMap: debug, analysis: true }));
+    const { code, literals, tokens, ast, functions } = program;
+    result.tokens = tokens;
+    result.ast = ast;
+    const listing = [];
+    for (let i = 0; i < Math.min(code.length, 96 * 3); i += 3) {
+      const arg = code[i + 1] + (code[i + 2] << 8);
+      const extra = code[i] === 17 ? " " + JSON.stringify(literals[arg]) : "";
+      listing.push(`${hex2(i, 4)}  ${hex2(code[i])} ${hex2(code[i + 1])} ${hex2(code[i + 2])}  ${instructions2[code[i] - 1]}${extra}`);
+    }
+    if (code.length > 96 * 3) listing.push("\u2026\uFF08\u5148\u982D96\u547D\u4EE4\u306E\u307F\u8868\u793A\uFF09");
+    result.listing = listing.join("\n") || "\uFF08\u547D\u4EE4\u306A\u3057\uFF09";
+    result.generated = JSON.stringify({ format: "8888 educational VM", version: functions ? 2 : 1, code: [...code], literals, ...functions ? { functions } : {} }, null, 2);
+    const finished = run(program, { debug });
+    if (finished.debug) result.debug = finished.debug;
+    let previous;
+    for (const value of finished.output) {
+      if (previous !== void 0) {
+        if (typeof previous !== typeof value && previous !== "\n") result.output += "\n";
+        if (typeof previous === "number" && typeof value === "number") result.output += " ";
+      }
+      result.output += value;
+      previous = value;
+    }
+    const rows2 = finished.trace.map(({ pc, op, next, pointer, value, emitted }) => `${hex2(pc, 4)} \u2192 ${hex2(next, 4)}  ${hex2(op)}  ${functions ? "\u30B9\u30BF\u30C3\u30AF\u5148\u982D\uFF08\u6700\u65B0\u5024\uFF09: " + (value ?? "\u7A7A") : "\u30C7\u30FC\u30BF[0x" + hex2(pointer, 4) + "] = " + value}${emitted === null ? "" : `  \u51FA\u529B: ${typeof emitted === "string" ? JSON.stringify(emitted) : emitted}`}`);
+    if (finished.steps > finished.trace.length) rows2.push("\u2026\uFF08\u5148\u982D48\u30B9\u30C6\u30C3\u30D7\u306E\u307F\u8868\u793A\uFF09");
+    result.traceText = [`\u5B9F\u884C: ${finished.steps} \u30B9\u30C6\u30C3\u30D7`, ...rows2].join("\n");
+    result.steps = finished.steps;
+    result.ok = true;
+  } catch (error) {
+    result.error = error.message;
+    if (error.debug) result.debug = error.debug;
+  }
+  if (result.debug) result.program = { code: program.code, sourceCommands: program.sourceCommands };
+  return result;
+}
+if (typeof self !== "undefined" && typeof document === "undefined") {
+  self.onmessage = ({ data }) => self.postMessage(execute8888(data.source, data.debug));
+}
+
+// z80-targets.js
+var header = `        ORG 0100h
+BDOS    EQU 0005h
+CELLS   EQU 8000h
+SAVED   EQU 8100h
+SAVESP  EQU 8200h
+DEPTH   EQU 8202h
+OUTMODE EQU 8203h
+
+        LD HL, (0006h)
+        LD L, 0
+        LD A, H
+        CP 89h
+        JP C, stack_error
+        LD SP, HL
+        LD HL, CELLS
+        LD DE, CELLS + 1
+        LD BC, 255
+        LD (HL), 0
+        LDIR
+`;
+var putc = `putc:
+        PUSH AF
+        PUSH BC
+        PUSH DE
+        PUSH HL
+        LD C, 2
+        CALL BDOS
+        POP HL
+        POP DE
+        POP BC
+        POP AF
+        RET
+`;
+function finish(lines, errors) {
+  errors = { ...errors, stack_error: ["CP/M\u306E\u7A7A\u304D\u30E1\u30E2\u30EA\u304C\u4E0D\u8DB3\u3057\u3066\u3044\u307E\u3059\u3002", "Insufficient CP/M memory"] };
+  for (const [label, [, message]] of Object.entries(errors)) {
+    lines.push(`${label}:
+        LD DE, ${label}_message
+        LD C, 9
+        CALL BDOS
+        JP 0
+${label}_message:
+        DB "${message}$"`);
+  }
+  lines.push("        END");
+  return { assembly: lines.join("\n") + "\n", errors: Object.fromEntries(
+    Object.entries(errors).map(([label, [message]]) => [label, message])
+  ) };
+}
+function lowerChukei(code) {
+  const lines = [header, "        LD HL, CELLS"];
+  const targets = new Set(code.filter((ins) => ins.arg !== void 0).map((ins) => ins.arg));
+  const ops = {
+    INC: "INC (HL)",
+    DEC: "DEC (HL)",
+    RIGHT: "INC L",
+    OUT: "CALL ascii_output",
+    JZ: "LD A, (HL)\n        OR A\n        JP Z,",
+    JNZ: "LD A, (HL)\n        OR A\n        JP NZ,"
+  };
+  for (const { pc, op, arg } of code) {
+    if (targets.has(pc)) lines.push(`op_${pc}:`);
+    lines.push("        " + ops[op] + (arg === void 0 ? "" : ` op_${arg}`));
+  }
+  lines.push(`op_${code.length}:
+        JP 0
+ascii_output:
+        LD A, (HL)
+        CP 128
+        JP NC, ascii_error
+        LD E, A
+        JP putc
+`, putc);
+  return finish(lines, { ascii_error: ["ASCII\u51FA\u529B\u7BC4\u56F2\u5916\uFF080\u301C127\u306E\u307F\u5BFE\u5FDC\uFF09", "ASCII output out of range (0-127)"] });
+}
+var output8888 = `char_output:
+        LD A, (HL)
+        CP 10
+        JR Z, newline_char
+        CP 32
+        JP C, char_error
+        CP 127
+        JP NC, char_error
+        LD D, 2
+        JR emit_char
+newline_char:
+        LD D, 3
+emit_char:
+        LD E, A
+        CALL text_separator
+        JP putc
+
+text_output:
+        LD D, A
+        CALL text_separator
+text_loop:
+        LD A, B
+        OR C
+        RET Z
+        LD E, (HL)
+        CALL putc
+        INC HL
+        DEC BC
+        JR text_loop
+
+; Output states: 0 initial, 1 number, 2 text, 3 a lone newline.
+text_separator:
+        LD A, (OUTMODE)
+        CP 1
+        LD A, D
+        LD (OUTMODE), A
+        RET NZ
+        PUSH DE
+        LD E, 10
+        CALL putc
+        POP DE
+        RET
+
+number_output:
+        LD D, A
+        LD A, (OUTMODE)
+        CP 1
+        JR Z, number_space
+        CP 2
+        JR NZ, number_start
+        LD E, 10
+        JR number_separator
+number_space:
+        LD E, 32
+number_separator:
+        CALL putc
+number_start:
+        LD A, 1
+        LD (OUTMODE), A
+        LD A, D
+        LD B, 0
+hundreds_loop:
+        CP 100
+        JR C, hundreds_done
+        SUB 100
+        INC B
+        JR hundreds_loop
+hundreds_done:
+        LD C, B
+        INC B
+        DEC B
+        JR Z, tens_start
+        LD E, B
+        PUSH AF
+        CALL digit_output
+        POP AF
+tens_start:
+        LD B, 0
+tens_loop:
+        CP 10
+        JR C, tens_done
+        SUB 10
+        INC B
+        JR tens_loop
+tens_done:
+        PUSH AF
+        LD A, B
+        OR C
+        LD E, B
+        CALL NZ, digit_output
+        POP AF
+        LD E, A
+digit_output:
+        LD A, E
+        ADD A, 48
+        LD E, A
+        JP putc
+`;
+var memory8888 = `save_cell:
+        LD DE, (SAVESP)
+        LD A, D
+        CP 82h
+        JP Z, save_error
+        LD A, (HL)
+        LD (DE), A
+        INC DE
+        LD (SAVESP), DE
+        RET
+pop_cell:
+        LD DE, (SAVESP)
+        LD A, D
+        CP 81h
+        JR NZ, pop_cell_ready
+        LD A, E
+        OR A
+        JP Z, pop_error
+pop_cell_ready:
+        DEC DE
+        LD (SAVESP), DE
+        LD A, (DE)
+        RET
+
+enter_call:
+        ; Allow space for expressions between calls and protect the cell area.
+        PUSH HL
+        LD HL, 0
+        ADD HL, SP
+        LD A, H
+        POP HL
+        CP 89h
+        JP C, stack_error
+        LD A, (DEPTH)
+        CP 64
+        JP Z, depth_error
+        INC A
+        LD (DEPTH), A
+        RET
+leave_call:
+        PUSH AF
+        LD A, (DEPTH)
+        DEC A
+        LD (DEPTH), A
+        POP AF
+        RET
+`;
+function lower8888({ code, literals, functions }) {
+  const lines = [header, `        XOR A
+        LD (DEPTH), A
+        LD (OUTMODE), A
+        LD HL, SAVED
+        LD (SAVESP), HL
+        LD HL, CELLS`];
+  const entries = new Map(functions?.map((fn) => [fn.pc, fn.arity]));
+  const strings = literals.map((text) => new TextEncoder().encode(text));
+  let arity = 0;
+  const ops = {
+    1: () => ["INC (HL)"],
+    2: () => ["DEC (HL)"],
+    3: () => ["INC L"],
+    4: () => ["DEC L"],
+    5: () => ["LD A, (HL)", "CALL number_output"],
+    6: (arg) => ["LD A, (HL)", "OR A", `JP Z, op_${arg}`],
+    7: (arg) => ["LD A, (HL)", "OR A", `JP NZ, op_${arg}`],
+    8: () => ["LD (HL), 0"],
+    9: (arg) => [`LD (HL), ${arg}`],
+    10: () => ["CALL save_cell"],
+    11: () => ["CALL pop_cell", "ADD A, (HL)", "LD (HL), A"],
+    12: () => ["CALL pop_cell", "SUB (HL)", "LD (HL), A"],
+    13: () => ["CALL char_output"],
+    14: (arg) => [`JP op_${arg}`],
+    15: () => ["CALL leave_call", "RET"],
+    16: (arg) => ["CALL enter_call", `CALL op_${arg}`],
+    17: (arg) => [
+      "PUSH HL",
+      `LD HL, text_${arg}`,
+      `LD BC, ${strings[arg].length}`,
+      `LD A, ${literals[arg] === "\n" ? 3 : 2}`,
+      "CALL text_output",
+      "POP HL"
+    ],
+    18: (arg) => [`LD A, ${arg}`, "PUSH AF"],
+    19: (arg) => [`LD A, (IX+${5 + 2 * (arity - 1 - arg)})`, "PUSH AF"],
+    20: () => ["POP AF", "LD B, A", "POP AF", "ADD A, B", "PUSH AF"],
+    21: () => ["POP AF", "LD B, A", "POP AF", "SUB B", "PUSH AF"],
+    22: (arg) => {
+      const fn = functions[arg];
+      return [
+        "CALL enter_call",
+        `CALL op_${fn.pc}`,
+        ...fn.arity ? [`LD HL, ${fn.arity * 2}`, "ADD HL, SP", "LD SP, HL"] : [],
+        "PUSH AF"
+      ];
+    },
+    23: () => ["POP AF", "POP IX", "CALL leave_call", "RET"],
+    24: () => ["POP AF", "CALL number_output"]
+  };
+  for (let pc = 0; pc < code.length; pc += 3) {
+    lines.push(`op_${pc}:`);
+    if (entries.has(pc)) {
+      arity = entries.get(pc);
+      lines.push("        PUSH IX", "        LD IX, 0", "        ADD IX, SP");
+    }
+    for (const ins of ops[code[pc]](code[pc + 1] + (code[pc + 2] << 8))) lines.push("        " + ins);
+  }
+  lines.push(`op_${code.length}:
+        JP 0`, putc, output8888, memory8888);
+  for (const [index, value] of strings.entries()) {
+    lines.push(`text_${index}:`);
+    for (let offset = 0; offset < value.length; offset += 32) {
+      lines.push("        DB " + value.slice(offset, offset + 32).join(","));
+    }
+  }
+  return finish(lines, {
+    char_error: ["char \u306FASCII\u306E\u8868\u793A\u6587\u5B57\uFF0832\u301C126\uFF09\u3068\u6539\u884C\uFF0810\uFF09\u306B\u5BFE\u5FDC\u3057\u3066\u3044\u307E\u3059\u3002", "Invalid ASCII character"],
+    save_error: ["push \u3067\u4FDD\u5B58\u3067\u304D\u308B\u306E\u306F256\u500B\u307E\u3067\u3067\u3059\u3002", "Saved value stack overflow"],
+    pop_error: ["\u5148\u306B push \u3067\u5DE6\u306E\u5024\u3092\u4FDD\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002", "Saved value stack underflow"],
+    depth_error: ["\u95A2\u6570\u547C\u3073\u51FA\u3057\u306F64\u6BB5\u307E\u3067\u3067\u3059\u3002", "Call depth exceeds 64"]
+  });
+}
+
+// worker.js
+function runLanguage(language, source, debug = false) {
+  if (language === "chukei") {
+    const result = runChukei(source, { debug, compileOnly: !debug });
+    if (!result.ast) return result;
+    const { assembly, errors } = lowerChukei(result.bytecode);
+    const native = runZ80(assembly, { errors, utf8: true, execute: !debug });
+    return debug && native.ok ? { ...native, ...result, assembly } : { ...result, ...native, assembly };
+  }
+  let tokens = [], ast = null;
+  try {
+    const program = compile(source, { sourceMap: debug, analysis: true });
+    ({ tokens, ast } = program);
+    const { assembly, errors } = lower8888(program);
+    const native = runZ80(assembly, { errors, utf8: true, execute: !debug });
+    const replay = debug && native.ok ? execute8888(source, true, program) : null;
+    return { tokens, ast, ...native, assembly, ...replay };
+  } catch (error) {
+    return { ok: false, tokens, ast, output: "", error: error.message };
+  }
+}
+if (typeof self !== "undefined") {
+  self.onmessage = async ({ data }) => {
+    try {
+      if (data.language && data.language !== "yanbarukuina") {
+        self.postMessage(runLanguage(data.language, data.source, data.debug));
+        return;
+      }
+      const response = await fetch(new URL("./yanbarukuina.wasm", import.meta.url));
+      if (!response.ok) throw Error("WASM\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
+      self.postMessage(await runYanbaruKuina(data.source, await response.arrayBuffer(), { debug: data.debug }));
+    } catch (error) {
+      self.postMessage({ ok: false, ast: null, tokens: [], output: "", error: error.message });
+    }
+  };
+}
+export {
+  runLanguage
 };
