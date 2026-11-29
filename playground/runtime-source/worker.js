@@ -3,14 +3,15 @@ import {runChukei} from './chukei-runtime.js';
 import {compile as compile8888} from '../dist/8888/engine.mjs';
 import {execute8888} from '../dist/8888/worker.mjs';
 import {lower8888, lowerChukei} from './z80-targets.js';
+import {isPC8001, residentTarget} from './pc8001.js';
 
 export function runLanguage(language, source, debug = false, target = 'cpm') {
-  const isPC = target === 'pc8001';
+  const isPC = isPC8001(target);
   if (language === 'chukei') {
     const result = runChukei(source, {debug, compileOnly:!debug});
     if (!result.ast) return result;
     const {assembly, errors} = lowerChukei(result.bytecode, isPC);
-    const native = runZ80(assembly, {errors, utf8:true, execute:!debug, target});
+    const native = runZ80(assembly, {errors, utf8:true, execute:!debug, target, language});
     return debug && native.ok ? {...native, ...result} : {...result, ...native};
   }
 
@@ -18,8 +19,8 @@ export function runLanguage(language, source, debug = false, target = 'cpm') {
   try {
     const program = compile8888(source, {sourceMap:debug, analysis:true});
     ({tokens, ast} = program);
-    const {assembly, errors} = lower8888(program, isPC);
-    const native = runZ80(assembly, {errors, utf8:true, execute:!debug, target});
+    const {assembly, errors} = lower8888(program, isPC, target === residentTarget);
+    const native = runZ80(assembly, {errors, utf8:true, execute:!debug, target, language:'8888'});
     const replay = debug && native.ok ? execute8888(source, true, program) : null;
     return {tokens, ast, ...native, ...replay};
   } catch (error) {
@@ -34,7 +35,7 @@ if (typeof self !== 'undefined') {
         self.postMessage(runLanguage(data.language, data.source, data.debug, data.target));
         return;
       }
-      const response = await fetch(new URL('./yanbarukuina.wasm?v=pc8001-1', import.meta.url));
+      const response = await fetch(new URL('./yanbarukuina.wasm?v=pc8001-resident-1', import.meta.url));
       if (!response.ok) throw Error('WASMを読み込めませんでした。');
       self.postMessage(await runYanbaruKuina(data.source, await response.arrayBuffer(), {debug:data.debug,target:data.target}));
     } catch (error) {

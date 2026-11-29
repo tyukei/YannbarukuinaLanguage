@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./ast-view.css?v=visual-20261114">
   <script src="./ast-view.js?v=visual-20261114" defer></script>
   <link rel="stylesheet" href="./8888/style.css?v=kami-parens-1">
-  <script type="module" src="./app.js?v=pc8001-1"></script>
+  <script type="module" src="./app.js?v=pc8001-resident-1"></script>
   <style>
 
     .vm-command-guide { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; }
@@ -62,7 +62,7 @@
           <select id="example"><option value="hello">はじめの一歩</option><option value="branch">分岐してみる</option><option value="loop">くり返してみる</option><option value="control">スキップと脱出</option></select>
           
         </div>
-        <div class="toolbar"><label for="target">出力先</label><select id="target"><option value="cpm">CP/M (.COM)</option><option value="pc8001">NEC PC-8001 (N-BASIC)</option></select></div>
+        <div class="toolbar"><label for="target">出力先</label><select id="target"><option value="cpm">CP/M (.COM)</option><option value="pc8001">NEC PC-8001 (N-BASIC)</option><option value="pc8001-resident">NEC PC-8001 (Zig_80 常駐ローダ)</option></select></div>
         <div class="file-tools"><button id="import-code" class="text-button" type="button">ファイルを開く</button><button id="download-code" class="text-button" type="button">ダウンロード</button><input id="code-file" type="file" accept=".🐧,.ykw,.🔴,.chukei,.👏,.8888,.txt,text/plain" hidden><span id="file-status" role="status"></span></div><label class="sr-only" for="source">やんばるくいな言語のコード</label>
         <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="editor-help"></textarea>
         <div class="editor-footer"><span id="editor-help">⌘ / Ctrl + Enter</span><button id="cancel" class="text-button" type="button" hidden>停止</button><button id="debug-run" class="text-button" type="button">デバッグ実行</button><button id="run" class="run-button" type="button"><span aria-hidden="true">▶</span> 2. 実行</button></div>
@@ -126,7 +126,7 @@ CHUK</code></pre><div class="cheat-result"><span class="sample-arrow" aria-hidde
         <p id="ast-summary"></p><div id="ast-tree" role="region" aria-label="構文木の親子関係。大きい木は縦横にスクロールできます" tabindex="0"></div><p id="ast-limit" role="status" hidden></p>
       </div>
     </details>
-    <details id="chukei-code" class="panel ast-panel stage"><summary><span class="panel-number">03</span> 生成コード <small>Z80アセンブリ</small></summary><div class="ast-body"><button id="download-generated" class="text-button" type="button" disabled>アセンブリを保存</button> <button id="download-com" class="text-button" type="button" disabled>CP/M .COM を保存</button> <button id="download-pc8001" class="text-button" type="button" disabled hidden>N-BASIC .BAS を保存</button><p id="load-pc8001" hidden>N-BASICで WIDTH 80 と NEW を実行し、.BASの全行を入力して RUN。</p><pre id="assembly">実行で表示。</pre><aside id="chukei-vm-guide" class="vm-command-guide" aria-label="CHUKEIのVM命令"><p><strong>CHUKEI → VM命令</strong></p><ul>
+    <details id="chukei-code" class="panel ast-panel stage"><summary><span class="panel-number">03</span> 生成コード <small>Z80アセンブリ</small></summary><div class="ast-body"><button id="download-generated" class="text-button" type="button" disabled>アセンブリを保存</button> <button id="download-com" class="text-button" type="button" disabled>CP/M .COM を保存</button> <button id="download-pc8001" class="text-button" type="button" disabled hidden>N-BASIC .BAS を保存</button> <button id="download-resident" class="text-button" type="button" disabled hidden>常駐ローダ .bin を保存</button><p id="load-pc8001" hidden>N-BASICで WIDTH 80 と NEW を実行し、.BASの全行を入力して RUN。</p><p id="load-resident" hidden>Zig_80 の Stage 1 を導入した PC-8001 に .bin を deploy します。ロード先とエントリは D000h です。</p><pre id="assembly">実行で表示。</pre><aside id="chukei-vm-guide" class="vm-command-guide" aria-label="CHUKEIのVM命令"><p><strong>CHUKEI → VM命令</strong></p><ul>
 <li><code>C → INC</code>：現在のセルを1増やす</li>
 <li><code>CH → DEC</code>：現在のセルを1減らす</li>
 <li><code>CHU → RIGHT</code>：右のセルへ移動</li>

@@ -6,6 +6,31 @@ YanbaruKuina, CHUKEI, and 8888 compile to Z80 for either CP/M or the original NE
 
 For CP/M, choose **CP/M .COM を保存**. CP/M loads the executable at `0100h`. CHUKEI and 8888 use RAM at `8000h` and require a CP/M transient program area extending to at least `8900h`. 8888 encodes string output as UTF-8, so the terminal needs UTF-8 support to display Japanese.
 
+## 初代 NEC PC-8001 と Zig_80 常駐ローダ
+
+Zig_80 の Stage 1 を導入した初代 PC-8001 では、出力先に **NEC PC-8001 (Zig_80 常駐ローダ)** を選びます。実行後、**生成コード → 常駐ローダ .bin を保存**で、ヘッダーなしの機械語を保存できます。通常の N-BASIC から起動する場合は、下記の **NEC PC-8001 (N-BASIC)** と `.BAS` を使います。
+
+初回導入は Zig_80 の bootstrap 手順に従い、`CLEAR 300,&HCFFF` で RAM を予約して Stage 1 を起動します。常駐状態で、接続済みの対応シリアルブリッジのポートを指定して `.bin` を送ります。[Zig_80 の導入手順](https://github.com/moribit/Zig_80/blob/62200eeb7860777ab78e8fbdc72b711fad7094da/docs/pc8001-bootstrap.md)
+
+```sh
+zig80 deploy queena.bin --target pc8001 --loader stage1 --port /dev/ttyACM0 \
+  --load-address 0xd000 --entry 0xd000 --enable-tx --voltage-confirmed --wait-return
+```
+
+ファイル名は言語に応じて `queena.bin`、`chukei.bin`、`8888.bin` になります。ホストは RAM 上の CRC を照合してから実行します。アプリは割り込み禁止のまま専用スタックに切り替え、終了時に `JP D803h` で復帰します。ホストの復帰通知後は続けて別の `.bin` を送れます。
+
+対象は Zig_80 の Stage 1、シリアルプロトコル v1、メモリプロファイル v1 です。転送可能な範囲は `D000h–D7FFh` で、その中に全作業域を確保します。`D800h–DCFFh` の Stage 1、`DD00h–E8FFh` のブートストラップ・バッファ・スタックなどの予約域、`CFFFh` 以下の BASIC 領域はアプリの書き込み先に使いません。[Zig_80 のメモリマップとアプリ ABI](https://github.com/moribit/Zig_80/blob/62200eeb7860777ab78e8fbdc72b711fad7094da/docs/pc8001-memory-map.md)
+
+| 言語 | コード・データの上限（両端含む） | 作業領域 | CPU スタック（下降） |
+| --- | --- | --- | --- |
+| YanbaruKuina | `D000h–D63Fh`（1600 B） | 変数 `D640h–D67Fh`、式のスタック `D680h–D6FFh` | `D700h–D7FFh` |
+| CHUKEI | `D000h–D5FFh`（1536 B） | セル `D600h–D6FFh` | `D700h–D7FFh` |
+| 8888 | `D000h–D4FFh`（1280 B） | セル `D500h–D5FFh`、保存スタック `D600h–D6FFh`、状態 `D700h–D703h` | `D710h–D7FFh` |
+
+コードとデータが作業領域に達するビルドは拒否します。YanbaruKuina はコンパイル時に式スタックの最大使用量を検査します。YanbaruKuina と CHUKEI の CPU スタックには固定の深さのランタイム呼び出しだけが入り、8888 は関数呼び出しと式の評価でスタックが伸びる前に空きを検査します。
+
+画面出力は `EA66h` の既存の幅設定に合わせて、VRAM `F300h` から19行の文字セルへ書きます。行末で折り返し、19行を使い切ると先頭行へ戻ります。画面属性と Stage 1 の転送進捗行を保持します。8888 の非 ASCII 出力は PC-8001 の文字セットで表示されます。
+
 ## 初代 NEC PC-8001 (N-BASIC)
 
 1. 出力先に **NEC PC-8001 (N-BASIC)** を選んで実行し、**生成コード → N-BASIC .BAS を保存**を押します。

@@ -12,6 +12,8 @@ pub const Z80CodeGen = struct {
     next_slot: u8,
     label_counter: u32,
     allocator: std.mem.Allocator,
+    expression_words: usize = 0,
+    expression_peak: usize = 0,
 
     // ループのジャンプ先管理（break/continue用）
     loop_start_labels: std.ArrayList([]const u8),
@@ -73,11 +75,10 @@ pub const Z80CodeGen = struct {
         try self.emit("; YanbaruKwina Z80 Compiler Output\n");
         if (pc8001) {
             try self.emit(
-                \\; Target: NEC PC-8001 (N-BASIC)
-                \\        ORG     0D800h
+                \\        ORG     PC_ORIGIN
                 \\BDOS    EQU     pc_console
-                \\VAR_BASE EQU    0E000h
-                \\STK_BASE EQU    0E100h
+                \\VAR_BASE EQU    PC_VARS
+                \\STK_BASE EQU    PC_EXPR
                 \\_START:
                 \\        JP      pc_enter
                 \\pc_program:
@@ -113,6 +114,7 @@ pub const Z80CodeGen = struct {
         try self.emit("\n");
         try self.emitRuntimeLibrary(pc8001);
         try self.emit("\n");
+        if (pc8001) try self.emitFmt("PC_EXPRESSION_BYTES EQU {d}\n", .{self.expression_peak * 2});
         try self.emit("        END     _START\n");
     }
 
@@ -504,6 +506,8 @@ pub const Z80CodeGen = struct {
     // スタック操作ヘルパー
 
     fn emitStackPush(self: *Self) !void {
+        self.expression_words += 1;
+        self.expression_peak = @max(self.expression_peak, self.expression_words);
         try self.emit("        LD      (IX+0), L\n");
         try self.emit("        LD      (IX+1), H\n");
         try self.emit("        INC     IX\n");
@@ -511,6 +515,7 @@ pub const Z80CodeGen = struct {
     }
 
     fn emitStackPop(self: *Self) !void {
+        self.expression_words -= 1;
         try self.emit("        DEC     IX\n");
         try self.emit("        DEC     IX\n");
         try self.emit("        LD      L, (IX+0)\n");
