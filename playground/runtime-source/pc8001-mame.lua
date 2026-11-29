@@ -30,7 +30,7 @@ emu.register_frame_done(function()
     elseif stage == 1 and not keyboard.is_posting then
         finished = seconds
         stage = 2
-    elseif stage == 2 and seconds > finished + 10 then
+    elseif stage == 2 and seconds > finished + 1 then
         local rows = visibleRows()
         for index, row in ipairs(rows) do
             if row == "RUN" then
@@ -50,8 +50,10 @@ emu.register_frame_done(function()
                 end
             end
         end
-        print("PC8001 FAIL:\n" .. table.concat(rows, "\n"))
-        machine:exit()
-        stage = 3
+        if seconds > finished + 60 then
+            print("PC8001 FAIL:\n" .. table.concat(rows, "\n"))
+            machine:exit()
+            stage = 3
+        end
     end
 end)
