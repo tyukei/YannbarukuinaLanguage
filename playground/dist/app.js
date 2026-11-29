@@ -58,7 +58,7 @@ const stepDebugger = initDebugger(document);
 let busy = false, lastSource = null, controller = null, cancelRun = null;
 function execute(code, debug) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker("./runtime-worker.js?v=pc8001-1", {type:"module"});
+  const worker = new Worker("./runtime-worker.js?v=pc8001-resident-1", {type:"module"});
     controller = worker;
     cancelRun = () => { clearTimeout(timer); worker.terminate(); reject(new Error("実行を停止しました。")); };
     const timer = setTimeout(() => { worker.terminate(); reject(new Error("時間制限に達しました。ループや入力サイズを確認してください。")); }, 15000);
@@ -182,7 +182,7 @@ async function run({debug=false}={}) {
     }
     el("assembly").textContent = result.binary?.length ? result.assembly : "Z80コードを生成できませんでした。";
     if (result.binary?.length) {
-      el("metrics").textContent = `${selectedTarget==="pc8001"?"PC-8001 N-BASIC":"CP/M .COM"} · ${result.binary.length} bytes`;
+      el("metrics").textContent = `${targetSelect.selectedOptions[0].textContent} · ${result.binary.length} bytes`;
     }
     changed();
     if(result.binary?.length && source.value===code){
@@ -190,6 +190,7 @@ async function run({debug=false}={}) {
       el("download-generated").disabled=false;
       el("download-com").disabled=selectedTarget!=="cpm";
       el("download-pc8001").disabled=!result.loader;
+      el("download-resident").disabled=selectedTarget!=="pc8001-resident";
     }
   } catch (error) {
     renderTokens(null);
@@ -328,12 +329,13 @@ function invalidateGenerated(){
  el("download-generated").disabled=true;
  el("download-com").disabled=true;
  el("download-pc8001").disabled=true;
+ el("download-resident").disabled=true;
 }
 targetSelect.addEventListener("change",()=>{
- const isPC=targetSelect.value==="pc8001";
- el("download-com").hidden=isPC;
- el("download-pc8001").hidden=!isPC;
- el("load-pc8001").hidden=!isPC;
+ const target=targetSelect.value;
+ el("download-com").hidden=target!=="cpm";
+ el("download-pc8001").hidden=el("load-pc8001").hidden=target!=="pc8001";
+ el("download-resident").hidden=el("load-resident").hidden=target!=="pc8001-resident";
  changed();
  el("assembly").textContent="出力先を変更しました。再実行してください。";
  el("result-note").textContent="出力先を変更しました。再実行してください。";
@@ -349,13 +351,16 @@ function downloadGenerated(format){
  const a=document.createElement("a");
  a.href=url;
  const com=languages[language].com;
- a.download=format==="binary"?com:format==="loader"?com.replace(/\.com$/,'.bas'):"main.z80.asm";
+ a.download=format==="binary"
+  ? (generated.target==="pc8001-resident"?com.replace(/\.com$/,'.bin'):com)
+  : format==="loader"?com.replace(/\.com$/,'.bas'):"main.z80.asm";
  document.body.append(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),60000);
 }
 el("download-generated").addEventListener("click",()=>downloadGenerated("assembly"));
 el("download-com").addEventListener("click",()=>downloadGenerated("binary"));
 el("download-pc8001").addEventListener("click",()=>downloadGenerated("loader"));
+el("download-resident").addEventListener("click",()=>downloadGenerated("binary"));
 
 // Replay returned compiler artifacts, not fabricated live phase timing.
 let stageTimers=[];

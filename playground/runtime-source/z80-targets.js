@@ -12,13 +12,8 @@ OUTMODE EQU 8203h
         JP C, stack_error
         LD SP, HL
 `;
-const pcHeader = `        ORG 0D800h
+const pcHeader = `        ORG PC_ORIGIN
 BDOS    EQU pc_console
-CELLS   EQU 0E000h
-SAVED   EQU 0E100h
-SAVESP  EQU 0E200h
-DEPTH   EQU 0E202h
-OUTMODE EQU 0E203h
         JP pc_enter
 pc_program:
 `;
@@ -189,9 +184,16 @@ digit_output:
 
 // Keep the cell pointer in HL in shared-memory programs. Return addresses and
 // expression values use the CPU stack. Saved cell values have their own stack.
-function memory8888(pc8001) {
-  const savedPage = pc8001 ? '0E1h' : '81h';
+function memory8888(pc8001, resident) {
+  const savedPage = 'SAVED / 256';
   const stackLimit = pc8001 ? '0E8h' : '89h';
+  const checkStack = resident ? 'CALL pc_check_stack' : `PUSH HL
+        LD HL, 0
+        ADD HL, SP
+        LD A, H
+        POP HL
+        CP ${stackLimit}
+        JP C, stack_error`;
   return `save_cell:
         LD DE, (SAVESP)
         LD A, D
@@ -218,13 +220,7 @@ pop_cell_ready:
 
 enter_call:
         ; Allow space for expressions between calls and protect the cell area.
-        PUSH HL
-        LD HL, 0
-        ADD HL, SP
-        LD A, H
-        POP HL
-        CP ${stackLimit}
-        JP C, stack_error
+        ${checkStack}
         LD A, (DEPTH)
         CP 64
         JP Z, depth_error
@@ -241,7 +237,7 @@ leave_call:
 `;
 }
 
-export function lower8888({code, literals, functions}, pc8001 = false) {
+export function lower8888({code, literals, functions}, pc8001 = false, resident = false) {
   const exit = pc8001 ? 'pc_exit' : '0';
   const lines = [pc8001 ? pcHeader : cpmHeader, clearCells, `        XOR A
         LD (DEPTH), A
@@ -251,6 +247,7 @@ export function lower8888({code, literals, functions}, pc8001 = false) {
         LD HL, CELLS`];
   const entries = new Map(functions?.map(fn=>[fn.pc, fn.arity]));
   const strings = literals.map(text=>new TextEncoder().encode(text));
+  const checkPush = resident ? ['CALL pc_check_stack'] : [];
   let arity = 0;
   const ops = {
     1:()=>['INC (HL)'],
@@ -271,8 +268,8 @@ export function lower8888({code, literals, functions}, pc8001 = false) {
     16:arg=>['CALL enter_call', `CALL op_${arg}`],
     17:arg=>['PUSH HL', `LD HL, text_${arg}`, `LD BC, ${strings[arg].length}`,
       `LD A, ${literals[arg]==='\n'?3:2}`, 'CALL text_output', 'POP HL'],
-    18:arg=>[`LD A, ${arg}`, 'PUSH AF'],
-    19:arg=>[`LD A, (IX+${5+2*(arity-1-arg)})`, 'PUSH AF'],
+    18:arg=>[...checkPush, `LD A, ${arg}`, 'PUSH AF'],
+    19:arg=>[...checkPush, `LD A, (IX+${5+2*(arity-1-arg)})`, 'PUSH AF'],
     20:()=>['POP AF', 'LD B, A', 'POP AF', 'ADD A, B', 'PUSH AF'],
     21:()=>['POP AF', 'LD B, A', 'POP AF', 'SUB B', 'PUSH AF'],
     22:arg=>{
@@ -293,7 +290,7 @@ export function lower8888({code, literals, functions}, pc8001 = false) {
     }
     for (const ins of ops[code[pc]](code[pc+1]+(code[pc+2]<<8))) lines.push('        '+ins);
   }
-  lines.push(`op_${code.length}:\n        JP ${exit}`, putc, output8888, memory8888(pc8001));
+  lines.push(`op_${code.length}:\n        JP ${exit}`, putc, output8888, memory8888(pc8001, resident));
   for (const [index, value] of strings.entries()) {
     lines.push(`text_${index}:`);
     for (let offset=0; offset<value.length; offset+=32) {

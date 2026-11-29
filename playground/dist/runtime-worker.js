@@ -12409,7 +12409,49 @@ var pc8001 = {
   basicStack: 55040,
   characterOutput: 599
 };
-var runtime = `pc_enter:
+var residentTarget = "pc8001-resident";
+var isPC8001 = (target) => target === "pc8001" || target === residentTarget;
+var resident = { origin: 53248, end: 55296, returnVector: 55299, loaderStack: 59390 };
+var residentWorkspace = {
+  yanbarukuina: [["PC_VARS", 54848, 64], ["PC_EXPR", 54912, 128]],
+  chukei: [["CELLS", 54784, 256]],
+  8888: [
+    ["CELLS", 54528, 256],
+    ["SAVED", 54784, 256],
+    ["SAVESP", 55040, 2],
+    ["DEPTH", 55042, 1],
+    ["OUTMODE", 55043, 1]
+  ]
+};
+var basicWorkspace = {
+  yanbarukuina: [["PC_VARS", 57344], ["PC_EXPR", 57600]],
+  chukei: [["CELLS", 57344]],
+  8888: [["CELLS", 57344], ["SAVED", 57600], ["SAVESP", 57856], ["DEPTH", 57858], ["OUTMODE", 57859]]
+};
+var hex2 = (value) => `0${value.toString(16).toUpperCase()}h`;
+function pcLayout(target, language) {
+  if (target !== residentTarget) return { ...pc8001, workspace: basicWorkspace[language] };
+  const stackBottom = language === "8888" ? 55056 : 55040;
+  const workspace = residentWorkspace[language];
+  return { ...resident, codeEnd: workspace[0][1], stackBottom, workspace, guardStack: language === "8888" };
+}
+function checkResidentLayout(layout, imageEnd, expressionBytes) {
+  let end2 = imageEnd;
+  for (const [name, start, size] of [
+    ...layout.workspace,
+    ["CPU stack", layout.stackBottom, layout.end - layout.stackBottom]
+  ]) {
+    if (start < end2 || size <= 0 || start + size > layout.end) {
+      throw Error(`PC-8001 \u5E38\u99D0\u30ED\u30FC\u30C0\u7528\u30E1\u30E2\u30EA\u9818\u57DF\u304C\u91CD\u8907\u307E\u305F\u306F\u8D85\u904E\u3057\u3066\u3044\u307E\u3059 (${name})\u3002`);
+    }
+    end2 = start + size;
+  }
+  const expressionStack = layout.workspace.find(([name]) => name === "PC_EXPR");
+  if (expressionStack && (!Number.isInteger(expressionBytes) || expressionBytes > expressionStack[2])) {
+    throw Error("PC-8001 \u5E38\u99D0\u30ED\u30FC\u30C0\u7528\u306E\u5F0F\u30B9\u30BF\u30C3\u30AF\u304C 128 bytes \u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
+  }
+}
+var basicEntry = `pc_enter:
         PUSH AF
         PUSH BC
         PUSH DE
@@ -12430,10 +12472,21 @@ pc_exit:
         RET
 pc_saved_sp:
         DW 0
-
-; Adapter for the shared console routines: C=2 outputs E, C=9 outputs the
-; dollar-terminated string at DE. N-BASIC's console expects a byte in A.
-pc_console:
+`;
+var residentEntry = `pc_enter:
+        LD SP, PC_STACK_TOP
+        LD HL, 0F300h
+        LD (pc_row), HL
+        XOR A
+        LD (pc_column), A
+        LD A, 19
+        LD (pc_rows_left), A
+        JP pc_program
+pc_exit:
+        XOR A
+        JP ${hex2(resident.returnVector)}
+`;
+var consoleAdapter = `pc_console:
         PUSH AF
         PUSH DE
         LD A, C
@@ -12455,7 +12508,8 @@ pc_console_done:
         POP DE
         POP AF
         RET
-pc_print:
+`;
+var basicPrint = `pc_print:
         PUSH BC
         PUSH DE
         PUSH HL
@@ -12469,12 +12523,101 @@ pc_print:
         POP BC
         RET
 `;
-function linkPC8001(assembly) {
-  return assembly.replace(/^\s+END\b/m, "\n" + runtime + "        END");
+var residentPrint = `pc_print:
+        PUSH BC
+        PUSH HL
+        CP 10
+        JR Z, pc_linefeed
+        CP 13
+        JR Z, pc_carriage_return
+        CP 32
+        JR C, pc_print_done
+        LD B, A
+        LD A, (pc_column)
+        CP 80
+        JR NZ, pc_column_ready
+        PUSH BC
+        CALL pc_advance_row
+        POP BC
+pc_column_ready:
+        LD C, A
+        LD HL, (pc_row)
+        ADD A, L
+        LD L, A
+        JR NC, pc_write_character
+        INC H
+pc_write_character:
+        LD (HL), B
+        LD A, (0EA66h)
+        AND 1
+        LD A, C
+        JR NZ, pc_advance_column
+        INC A
+pc_advance_column:
+        INC A
+        LD (pc_column), A
+        JR pc_print_done
+pc_linefeed:
+        CALL pc_advance_row
+        JR pc_print_done
+pc_carriage_return:
+        XOR A
+        LD (pc_column), A
+pc_print_done:
+        POP HL
+        POP BC
+        RET
+pc_advance_row:
+        LD A, (pc_rows_left)
+        DEC A
+        JR Z, pc_wrap_rows
+        LD HL, (pc_row)
+        LD BC, 120
+        ADD HL, BC
+        JR pc_store_row
+pc_wrap_rows:
+        LD A, 19
+        LD HL, 0F300h
+pc_store_row:
+        LD (pc_rows_left), A
+        LD (pc_row), HL
+        XOR A
+        LD (pc_column), A
+        RET
+pc_row:
+        DW 0
+pc_rows_left:
+        DB 0
+pc_column:
+        DB 0
+`;
+var stackCheck = `pc_check_stack:
+        EX AF, AF'
+        EXX
+        LD HL, 0
+        ADD HL, SP
+        LD DE, PC_STACK_FLOOR + 64
+        OR A
+        SBC HL, DE
+        JP C, stack_error
+        EXX
+        EX AF, AF'
+        RET
+`;
+function linkPC8001(assembly, target, layout) {
+  const isResident = target === residentTarget;
+  const constants = [...layout.workspace];
+  if (isResident) constants.push(["PC_STACK_TOP", layout.end], ["PC_STACK_FLOOR", layout.stackBottom]);
+  const definitions = constants.map(([name, address3]) => `${name} EQU ${hex2(address3)}
+`).join("");
+  const entry2 = isResident ? residentEntry : basicEntry;
+  const print = isResident ? residentPrint : basicPrint;
+  const guard = layout.guardStack ? stackCheck : "";
+  return definitions + assembly.replace(/\bPC_ORIGIN\b/, hex2(layout.origin)).replace(/^\s+END\b/m, "\n" + entry2 + consoleAdapter + print + guard + "        END");
 }
 function basicLoader(binary) {
-  const hex3 = Array.from(binary, (byte2) => byte2.toString(16).padStart(2, "0").toUpperCase()).join("");
-  const chunks = hex3.match(/.{1,56}/g);
+  const hex5 = Array.from(binary, (byte2) => byte2.toString(16).padStart(2, "0").toUpperCase()).join("");
+  const chunks = hex5.match(/.{1,56}/g);
   return [
     `10 CLEAR 256,${pc8001.origin - 1}`,
     `20 P=${pc8001.origin}`,
@@ -12500,7 +12643,7 @@ async function runYanbaruKuina(source, wasmBytes, { debug = false, target = "cpm
     const { instance } = await WebAssembly.instantiate(wasmBytes);
     const e = instance.exports;
     new Uint8Array(e.memory.buffer, e.input_ptr(), bytes.length).set(bytes);
-    const status = e.compile(bytes.length, target === "pc8001");
+    const status = e.compile(bytes.length, isPC8001(target));
     if (e.tokens_length() > 0) tokens = JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.tokens_ptr(), e.tokens_length())));
     if (e.ast_length() > 0) ast = JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.ast_ptr(), e.ast_length())));
     assembly = new TextDecoder().decode(new Uint8Array(e.memory.buffer, e.output_ptr(), e.output_len()));
@@ -12510,12 +12653,14 @@ async function runYanbaruKuina(source, wasmBytes, { debug = false, target = "cpm
     return { ok: false, ast, tokens, output: "", error: err instanceof WebAssembly.RuntimeError ? "\u30B3\u30F3\u30D1\u30A4\u30E9\u306E\u5B9F\u884C\u4E0A\u9650\u306B\u9054\u3057\u307E\u3057\u305F\u3002\u30B3\u30FC\u30C9\u3092\u77ED\u304F\u3057\u3066\u304F\u3060\u3055\u3044\u3002" : String(err.message || err), assembly, binary_bytes: 0, elapsed_ms: 0 };
   }
 }
-function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors = {}, target = "cpm" } = {}) {
+function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors = {}, target = "cpm", language = "yanbarukuina" } = {}) {
   const start = performance.now();
-  const isPC = target === "pc8001";
-  const origin = isPC ? pc8001.origin : 256;
-  const consoleEntry = isPC ? pc8001.characterOutput : 5;
-  if (isPC) assembly = linkPC8001(assembly);
+  const isPC = isPC8001(target);
+  const isResident = target === residentTarget;
+  const layout = isPC ? pcLayout(target, language) : null;
+  const origin = layout?.origin ?? 256;
+  const codeEnd = layout?.codeEnd ?? layout?.end ?? 28672;
+  if (isPC) assembly = linkPC8001(assembly, target, layout);
   let output = "", recording, binary, loader;
   const formatted = () => utf8 ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(output, (ch) => ch.charCodeAt(0))) : output.replace(/\r\n/g, "\n");
   try {
@@ -12525,12 +12670,18 @@ function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors 
     };
     const built = assemble(assembly);
     if (!built.ok) throw Error(built.diagnostics.filter((d) => d.severity === "error").map((d) => `${d.line}:${d.column}: ${d.message}`).join("\n"));
+    const consoleEntry = isResident ? built.symbol("pc_print").value : layout?.characterOutput ?? 5;
     const mem = new Uint8Array(65536);
     mem.fill(165);
-    mem[consoleEntry] = 201;
-    if (isPC) {
-      mem[pc8001.basicStack] = mem[pc8001.basicStack + 1] = 0;
+    if (isResident) {
+      mem[60006] = 1;
+      mem.set([195, 0, 0], layout.returnVector);
+      mem.set([layout.returnVector & 255, layout.returnVector >> 8], layout.loaderStack);
+    } else if (isPC) {
+      mem[consoleEntry] = 201;
+      mem[layout.basicStack] = mem[layout.basicStack + 1] = 0;
     } else {
+      mem[consoleEntry] = 201;
       mem[6] = 0;
       mem[7] = 240;
     }
@@ -12538,15 +12689,17 @@ function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors 
     const listing = debug ? [] : null;
     for (const line of built.listing) {
       if (!line.bytes.length) continue;
-      if (line.load !== end2 || line.load + line.bytes.length > (isPC ? pc8001.end : 28672)) {
+      if (line.load !== end2 || line.load + line.bytes.length > codeEnd) {
+        if (isResident) throw Error(`PC-8001 \u5E38\u99D0\u30ED\u30FC\u30C0\u7528\u306E\u6A5F\u68B0\u8A9E\u304C ${codeEnd - origin} bytes \u306E\u30B3\u30FC\u30C9\u9818\u57DF\u3092\u8D85\u3048\u307E\u3057\u305F\u3002`);
         throw Error(isPC ? "PC-8001\u7528\u306E\u6A5F\u68B0\u8A9E\u304C2 KiB\u3092\u8D85\u3048\u307E\u3057\u305F\u3002" : "\u751F\u6210\u30D7\u30ED\u30B0\u30E9\u30E0\u304C\u5B89\u5168\u306A\u30B3\u30FC\u30C9\u9818\u57DF\u3092\u8D85\u3048\u307E\u3057\u305F\u3002");
       }
       mem.set(line.bytes, line.load);
       end2 += line.bytes.length;
       if (listing) listing.push({ address: line.load, bytes: line.bytes, text: line.text.trim(), line: line.line });
     }
+    if (isResident) checkResidentLayout(layout, end2, built.symbol("PC_EXPRESSION_BYTES")?.value);
     binary = mem.slice(origin, end2);
-    if (isPC) loader = basicLoader(binary);
+    if (target === "pc8001") loader = basicLoader(binary);
     if (!execute) return { ok: true, assembly, binary, loader, binary_bytes: binary.length };
     const errorAddresses = new Map(Object.entries(errors).map(([label, message]) => [built.symbol(label)?.value, message]));
     let writes = null;
@@ -12561,11 +12714,11 @@ function runZ80(assembly, { debug = false, execute = true, utf8 = false, errors 
     } };
     const cpu = new Z80(hal);
     cpu.regs.pc = origin;
-    cpu.regs.sp = isPC ? pc8001.basicStack : 61440;
+    cpu.regs.sp = layout?.loaderStack ?? layout?.basicStack ?? 61440;
     let count = 0;
     const registers = () => Object.fromEntries(["a", "f", "bc", "de", "hl", "ix", "iy", "sp"].map((key) => [key.toUpperCase(), cpu.regs[key]]).filter(([, value]) => Number.isInteger(value)));
     if (listing) {
-      listing.unshift({ address: consoleEntry, bytes: [201], text: isPC ? "RET \xB7 N-BASIC \u30B3\u30F3\u30BD\u30FC\u30EB\u5165\u53E3" : "RET \xB7 CP/M \u30B3\u30F3\u30BD\u30FC\u30EB\u5165\u53E3" });
+      if (!isResident) listing.unshift({ address: consoleEntry, bytes: [201], text: isPC ? "RET \xB7 N-BASIC \u30B3\u30F3\u30BD\u30FC\u30EB\u5165\u53E3" : "RET \xB7 CP/M \u30B3\u30F3\u30BD\u30FC\u30EB\u5165\u53E3" });
       recording = { initial: mem.slice(), listing, frames: [{ next: origin, pointer: origin, regs: registers() }], steps: 0 };
     }
     while (cpu.regs.pc !== 0) {
@@ -13746,7 +13899,7 @@ function run({ code, locations, literals = [], functions }, { debug = false } = 
   }
   return { output, trace, steps, pointer, cells, ...frames ? { debug: { frames, steps, functional: Boolean(functions) } } : {} };
 }
-var hex2 = (n, digits = 2) => n.toString(16).toUpperCase().padStart(digits, "0");
+var hex3 = (n, digits = 2) => n.toString(16).toUpperCase().padStart(digits, "0");
 
 // ../dist/8888/worker.mjs
 function execute8888(source, debug = false, program) {
@@ -13760,7 +13913,7 @@ function execute8888(source, debug = false, program) {
     for (let i = 0; i < Math.min(code.length, 96 * 3); i += 3) {
       const arg = code[i + 1] + (code[i + 2] << 8);
       const extra = code[i] === 17 ? " " + JSON.stringify(literals[arg]) : "";
-      listing.push(`${hex2(i, 4)}  ${hex2(code[i])} ${hex2(code[i + 1])} ${hex2(code[i + 2])}  ${instructions2[code[i] - 1]}${extra}`);
+      listing.push(`${hex3(i, 4)}  ${hex3(code[i])} ${hex3(code[i + 1])} ${hex3(code[i + 2])}  ${instructions2[code[i] - 1]}${extra}`);
     }
     if (code.length > 96 * 3) listing.push("\u2026\uFF08\u5148\u982D96\u547D\u4EE4\u306E\u307F\u8868\u793A\uFF09");
     result.listing = listing.join("\n") || "\uFF08\u547D\u4EE4\u306A\u3057\uFF09";
@@ -13776,7 +13929,7 @@ function execute8888(source, debug = false, program) {
       result.output += value;
       previous = value;
     }
-    const rows2 = finished.trace.map(({ pc, op, next, pointer, value, emitted }) => `${hex2(pc, 4)} \u2192 ${hex2(next, 4)}  ${hex2(op)}  ${functions ? "\u30B9\u30BF\u30C3\u30AF\u5148\u982D\uFF08\u6700\u65B0\u5024\uFF09: " + (value ?? "\u7A7A") : "\u30C7\u30FC\u30BF[0x" + hex2(pointer, 4) + "] = " + value}${emitted === null ? "" : `  \u51FA\u529B: ${typeof emitted === "string" ? JSON.stringify(emitted) : emitted}`}`);
+    const rows2 = finished.trace.map(({ pc, op, next, pointer, value, emitted }) => `${hex3(pc, 4)} \u2192 ${hex3(next, 4)}  ${hex3(op)}  ${functions ? "\u30B9\u30BF\u30C3\u30AF\u5148\u982D\uFF08\u6700\u65B0\u5024\uFF09: " + (value ?? "\u7A7A") : "\u30C7\u30FC\u30BF[0x" + hex3(pointer, 4) + "] = " + value}${emitted === null ? "" : `  \u51FA\u529B: ${typeof emitted === "string" ? JSON.stringify(emitted) : emitted}`}`);
     if (finished.steps > finished.trace.length) rows2.push("\u2026\uFF08\u5148\u982D48\u30B9\u30C6\u30C3\u30D7\u306E\u307F\u8868\u793A\uFF09");
     result.traceText = [`\u5B9F\u884C: ${finished.steps} \u30B9\u30C6\u30C3\u30D7`, ...rows2].join("\n");
     result.steps = finished.steps;
@@ -13807,13 +13960,8 @@ OUTMODE EQU 8203h
         JP C, stack_error
         LD SP, HL
 `;
-var pcHeader = `        ORG 0D800h
+var pcHeader = `        ORG PC_ORIGIN
 BDOS    EQU pc_console
-CELLS   EQU 0E000h
-SAVED   EQU 0E100h
-SAVESP  EQU 0E200h
-DEPTH   EQU 0E202h
-OUTMODE EQU 0E203h
         JP pc_enter
 pc_program:
 `;
@@ -13978,9 +14126,16 @@ digit_output:
         LD E, A
         JP putc
 `;
-function memory8888(pc80012) {
-  const savedPage = pc80012 ? "0E1h" : "81h";
+function memory8888(pc80012, resident2) {
+  const savedPage = "SAVED / 256";
   const stackLimit = pc80012 ? "0E8h" : "89h";
+  const checkStack = resident2 ? "CALL pc_check_stack" : `PUSH HL
+        LD HL, 0
+        ADD HL, SP
+        LD A, H
+        POP HL
+        CP ${stackLimit}
+        JP C, stack_error`;
   return `save_cell:
         LD DE, (SAVESP)
         LD A, D
@@ -14007,13 +14162,7 @@ pop_cell_ready:
 
 enter_call:
         ; Allow space for expressions between calls and protect the cell area.
-        PUSH HL
-        LD HL, 0
-        ADD HL, SP
-        LD A, H
-        POP HL
-        CP ${stackLimit}
-        JP C, stack_error
+        ${checkStack}
         LD A, (DEPTH)
         CP 64
         JP Z, depth_error
@@ -14029,7 +14178,7 @@ leave_call:
         RET
 `;
 }
-function lower8888({ code, literals, functions }, pc80012 = false) {
+function lower8888({ code, literals, functions }, pc80012 = false, resident2 = false) {
   const exit = pc80012 ? "pc_exit" : "0";
   const lines = [pc80012 ? pcHeader : cpmHeader, clearCells, `        XOR A
         LD (DEPTH), A
@@ -14039,6 +14188,7 @@ function lower8888({ code, literals, functions }, pc80012 = false) {
         LD HL, CELLS`];
   const entries = new Map(functions?.map((fn) => [fn.pc, fn.arity]));
   const strings = literals.map((text) => new TextEncoder().encode(text));
+  const checkPush = resident2 ? ["CALL pc_check_stack"] : [];
   let arity = 0;
   const ops = {
     1: () => ["INC (HL)"],
@@ -14065,8 +14215,8 @@ function lower8888({ code, literals, functions }, pc80012 = false) {
       "CALL text_output",
       "POP HL"
     ],
-    18: (arg) => [`LD A, ${arg}`, "PUSH AF"],
-    19: (arg) => [`LD A, (IX+${5 + 2 * (arity - 1 - arg)})`, "PUSH AF"],
+    18: (arg) => [...checkPush, `LD A, ${arg}`, "PUSH AF"],
+    19: (arg) => [...checkPush, `LD A, (IX+${5 + 2 * (arity - 1 - arg)})`, "PUSH AF"],
     20: () => ["POP AF", "LD B, A", "POP AF", "ADD A, B", "PUSH AF"],
     21: () => ["POP AF", "LD B, A", "POP AF", "SUB B", "PUSH AF"],
     22: (arg) => {
@@ -14090,7 +14240,7 @@ function lower8888({ code, literals, functions }, pc80012 = false) {
     for (const ins of ops[code[pc]](code[pc + 1] + (code[pc + 2] << 8))) lines.push("        " + ins);
   }
   lines.push(`op_${code.length}:
-        JP ${exit}`, putc, output8888, memory8888(pc80012));
+        JP ${exit}`, putc, output8888, memory8888(pc80012, resident2));
   for (const [index, value] of strings.entries()) {
     lines.push(`text_${index}:`);
     for (let offset = 0; offset < value.length; offset += 32) {
@@ -14107,20 +14257,20 @@ function lower8888({ code, literals, functions }, pc80012 = false) {
 
 // worker.js
 function runLanguage(language, source, debug = false, target = "cpm") {
-  const isPC = target === "pc8001";
+  const isPC = isPC8001(target);
   if (language === "chukei") {
     const result = runChukei(source, { debug, compileOnly: !debug });
     if (!result.ast) return result;
     const { assembly, errors } = lowerChukei(result.bytecode, isPC);
-    const native = runZ80(assembly, { errors, utf8: true, execute: !debug, target });
+    const native = runZ80(assembly, { errors, utf8: true, execute: !debug, target, language });
     return debug && native.ok ? { ...native, ...result } : { ...result, ...native };
   }
   let tokens = [], ast = null;
   try {
     const program = compile(source, { sourceMap: debug, analysis: true });
     ({ tokens, ast } = program);
-    const { assembly, errors } = lower8888(program, isPC);
-    const native = runZ80(assembly, { errors, utf8: true, execute: !debug, target });
+    const { assembly, errors } = lower8888(program, isPC, target === residentTarget);
+    const native = runZ80(assembly, { errors, utf8: true, execute: !debug, target, language: "8888" });
     const replay = debug && native.ok ? execute8888(source, true, program) : null;
     return { tokens, ast, ...native, ...replay };
   } catch (error) {
@@ -14134,7 +14284,7 @@ if (typeof self !== "undefined") {
         self.postMessage(runLanguage(data.language, data.source, data.debug, data.target));
         return;
       }
-      const response = await fetch(new URL("./yanbarukuina.wasm?v=pc8001-1", import.meta.url));
+      const response = await fetch(new URL("./yanbarukuina.wasm?v=pc8001-resident-1", import.meta.url));
       if (!response.ok) throw Error("WASM\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F\u3002");
       self.postMessage(await runYanbaruKuina(data.source, await response.arrayBuffer(), { debug: data.debug, target: data.target }));
     } catch (error) {
