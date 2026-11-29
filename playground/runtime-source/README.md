@@ -1,6 +1,6 @@
-# YanbaruKuina browser runtime
+# Playground browser runtime
 
-Existing corrected Zig lexer/parser/Z80 code generator compiled to WebAssembly, followed by an MIT-licensed browser assembler and Z80 CPU emulator. This is actual generated Z80 machine-code execution, not a JavaScript language interpreter. A minimal CP/M BDOS console shim handles calls 2 and 9; no full CP/M OS or ROM is loaded.
+Existing corrected Zig lexer/parser/Z80 code generator compiled to WebAssembly, followed by an MIT-licensed browser assembler and Z80 CPU emulator. This is actual generated Z80 machine-code execution, not a JavaScript language interpreter. A minimal CP/M BDOS console shim handles calls 2 and 9. CHUKEI and 8888 share the assembler and emulator, with their own Z80 lowering in `z80-targets.js`.
 
 ## Build
 - Install Zig 0.14.1 (build-only).
@@ -10,7 +10,7 @@ Existing corrected Zig lexer/parser/Z80 code generator compiled to WebAssembly, 
 - `node_modules/.bin/esbuild worker.js --bundle --format=esm --platform=browser --target=es2020 --outfile=../dist/runtime-worker.js`
 - `node test.mjs` and `node extended-test.mjs`
 
-Deploy `../dist/runtime-worker.js`, `../dist/yanbarukuina.wasm`, and `dist/THIRD-PARTY-LICENSES.txt` in one directory. UI creates a module Worker at runtime-worker.js and posts `{source, debug?}`. Worker returns `{ok,output,error?,assembly,binary_bytes,elapsed_ms,instructions?}`. Terminate Worker after each result and provide a UI watchdog (15 seconds) and Cancel button.
+Deploy `../dist/runtime-worker.js`, `../dist/yanbarukuina.wasm`, and `dist/THIRD-PARTY-LICENSES.txt` in one directory. UI creates a module Worker at runtime-worker.js and posts `{language, source, debug?}`. Worker returns `{ok,output,error?,assembly,binary?,binary_bytes,elapsed_ms,instructions?}`. The binary is a `Uint8Array` starting at `0100h` and is also returned when assembly succeeds and execution fails. CHUKEI and 8888 debug runs replay language-level instructions. Terminate Worker after each result and provide a UI watchdog (15 seconds) and Cancel button.
 
 Limits: UTF-8 source 16 KiB, output 16 KiB, compiled code below 0x7000 (entry 0x0100), 5 million instructions, 2.5 second internal execution deadline, 32 MiB WASM maximum memory. No network other than static same-origin WASM fetch; source never leaves the device. Each run has fresh WASM instance and CPU memory.
 

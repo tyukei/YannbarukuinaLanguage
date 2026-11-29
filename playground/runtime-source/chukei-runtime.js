@@ -1,4 +1,4 @@
-// CHUKEI educational VM. Independent from YanbaruKuina and the Z80 pipeline.
+// CHUKEI frontend and source-level debugger.
 const COMMANDS = Object.freeze({C:'INC',CH:'DEC',CHU:'RIGHT',CHUK:'OUT',CHUKE:'JZ',CHUKEI:'JNZ'});
 const SOURCE_LIMIT=16384, OUTPUT_LIMIT=16384, STEP_LIMIT=1000000, TIME_LIMIT_MS=1500;
 export function runChukei(source, options={}) {
@@ -39,6 +39,10 @@ export function runChukei(source, options={}) {
   if(stack.length){const t=stack.at(-1).token;throw Error(`Unmatched CHUKE at line ${t.line}, column ${t.column}`);}
   // Publish only a fully validated AST and bytecode, never partially patched jumps.
   result.ast=root;result.bytecode=code;
+  if(options.compileOnly) {
+   result.ok=true;
+   return result;
+  }
   const cells=new Uint8Array(256);let pointer=0,pc=0;
   const frames=options.debug?[{next:0,pointer:0}]:null;
   if(frames) result.debug={frames,steps:0};

@@ -130,7 +130,7 @@ test('bundled worker message API agrees with runtime including errors',()=>{
 
 test('site explains compact syntax and retains VM instruction guide',()=>{
  const html=projectFile('../dist/index.html');
- assert.match(html,/app\.js\?v=[^"\s]+/);assert.match(app,/chukei-worker\.js\?v=unified-debug-1/);
+ assert.match(html,/app\.js\?v=[^"\s]+/);assert.match(app,/runtime-worker\.js\?v=z80-com-1/);
  const example=html.split('id="chukei-cheat"')[1].match(/<pre><code>([\s\S]*?)<\/code><\/pre>/)[1];
  assert.equal(runChukei(example).output,'A');
  assert.doesNotMatch(html,/id="output-mode"/);

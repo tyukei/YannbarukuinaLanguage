@@ -33,10 +33,10 @@ node --check web/static/app.js
 
 この配布物はソースのみです。プラットフォーム固有の実行ファイル、仮想環境、ビルドキャッシュは含めていません。セットアップ時の依存取得以外にクラウドサービスは必要ありません。
 
-## 公開ブラウザ版と CHUKEI
+## ブラウザ版
 
-公開サイト: https://queena-playground.keitanakata.chatgpt.site
+公開サイト: https://yanbarukuina.chukei.online/
 
-`playground/dist/` は公開静的サイトのスナップショットです。`playground/runtime-source/` にWASMコンパイラ、字句解析・AST表示、CHUKEI教材用VMとテストを収録しています。入力コードはブラウザ内で処理され、実行サーバーへ送信されません。CHUKEIはZ80ではなく独立した教材用VMです。詳細は [公開版README](playground/README.md) を参照してください。
+`playground/dist/` は静的サイトの配布用ファイルです。YanbaruKuina、CHUKEI、8888の通常実行はZ80の機械語を使います。「生成コード」パネルからCP/M用の `.COM` とZ80アセンブリを保存できます。入力コードの処理はブラウザ内で完結します。詳細は [Playground README](playground/README.md) を参照してください。
 
 図の説明用コードは括弧が省略されていますが、実際のQueena入力は `naku(3)` / `naku(3 + 2)` のように括弧が必要です。図自体の修正は未実施です。

@@ -11,7 +11,7 @@ test('one editor, terminal and debugger are shared across the three languages', 
  const labels=['yanbarukuina','chukei','8888'];
  assert.deepEqual([...nav.matchAll(/href="\.\/\?lang=([^"]+)" data-language="\1"/gu)].map(m=>m[1]),labels);
  assert.equal([...nav.matchAll(/aria-current="page"/gu)].length,1);
- for(const id of ['source','run','debug-run','debug-panel','output','cheatsheet','import-code','download-code','download-generated','result-heading']){
+ for(const id of ['source','run','debug-run','debug-panel','output','cheatsheet','import-code','download-code','download-generated','download-com','result-heading']){
    assert.equal(html.split('id="'+id+'"').length,2,id);
    assert.doesNotMatch(legacy,new RegExp('id="'+id+'"'));
  }

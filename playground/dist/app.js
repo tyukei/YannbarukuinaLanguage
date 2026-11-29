@@ -5,7 +5,7 @@ const samples = {
   loop: "zz 0 から 4 まで、ひとつずつ\ni = 0\naruku (i < 5) {\n  naku(i)\n  i = i + 1\n}\n",
   control: "zz 3 を飛ばして、6 の手前で止まる\ni = 0\naruku (i < 10) {\n  i = i + 1\n  moshi (i == 3) { hashiru }\n  moshi (i == 6) { tobu }\n  naku(i)\n}\n"
 };
-let language="yanbarukuina", trace=[], traceIndex=0;
+let language="yanbarukuina";
 function asciiExample(text){
  let value=0;const commands=[];
  for(const char of text){
@@ -24,13 +24,13 @@ const asciiSamples={
 };
 const languages={
  yanbarukuina:{name:"YanbaruKuina", title:"ちょっと鳴いときますね型言語 YanbaruKuina", file:"main.🐧",
-  worker:"./runtime-worker.js?v=unified-1", terminal:"Z80 CONSOLE", engine:"Z80", output:"出力：数値", generated:"main.z80.asm",
+  output:"出力：数値", com:"queena.com",
   limits:"数値は 0〜65535 の整数。変数は最大 32 個。", samples, exampleNames:["はじめの一歩","分岐してみる","くり返してみる","スキップと脱出"]},
  chukei:{name:"CHUKEI", title:"ちょっと中継しときますね型言語 CHUKEI", file:"main.🔴",
-  worker:"./chukei-worker.js?v=unified-debug-1", terminal:"CHUKEI VM", engine:"教材用VM", output:"出力：ASCII", generated:"main.chukei-vm.json",
+  output:"出力：ASCII", com:"chukei.com",
   limits:"CHUKEI：256セル・値0〜255・ポインタ循環・入力なし。", samples:asciiSamples, exampleNames:["HELLO, I AM CHUKEI!","Helloを出力","別のセルでAB","改行してA・B","AZazを出力","ABCを出力"]},
  8888:{name:"8888", title:"ちょっと拍手しときますね型言語 8888", file:"main.👏",
-  worker:"./8888/worker.mjs?v=kami-parens-1", terminal:"8888 VM", engine:"教材用VM", output:"出力：数値・文字", generated:"main.8888-vm.json",
+  output:"出力：数値・文字", com:"8888.com",
   limits:"8888：256セル・値0〜255・ポインタ循環・入力なし。", samples:clapSamples, exampleNames:clapExampleNames},
 };
 const draftKey="yanbarukuina.playground.drafts";
@@ -57,13 +57,13 @@ const stepDebugger = initDebugger(document);
 let busy = false, lastSource = null, controller = null, cancelRun = null;
 function execute(code, debug) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(languages[language].worker, {type:"module"});
+    const worker = new Worker("./runtime-worker.js?v=z80-com-1", {type:"module"});
     controller = worker;
     cancelRun = () => { clearTimeout(timer); worker.terminate(); reject(new Error("実行を停止しました。")); };
     const timer = setTimeout(() => { worker.terminate(); reject(new Error("時間制限に達しました。ループや入力サイズを確認してください。")); }, 15000);
     worker.onmessage = ({data}) => { clearTimeout(timer); worker.terminate(); resolve(data); };
     worker.onerror = () => { clearTimeout(timer); worker.terminate(); reject(new Error("実行エンジンでエラーが発生しました。入力を短くして再実行してください。")); };
-    worker.postMessage({source:code,debug});
+    worker.postMessage({source:code,language,debug});
   });
 }
 
@@ -152,33 +152,20 @@ async function run({debug=false}={}) {
   el("output").textContent = "";
   el("error").hidden = true;
   el("error").textContent = "";
-  el("result-note").textContent = language!=="yanbarukuina"?"教材用VM命令を生成して実行しています。":"コンパイルして、Z80 の機械語を実行しています。";
-  trace=[]; showTrace(); el("bytecode").textContent="実行で表示。";
+  el("result-note").textContent = debug && language!=="yanbarukuina"
+    ? "言語の命令を1つずつ追えるよう記録しています。" : "コンパイルして、Z80 の機械語を実行しています。";
   el("assembly").textContent = "実行で表示。";
-  el("clap-trace").textContent = "";
   stepDebugger.reset();
-  el("metrics").textContent = language!=="yanbarukuina"?"教材用VM":"";
+  el("metrics").textContent = "";
 
   try {
     const result = await execute(code, debug);
     if (!debug) replayStages(result);
-    if(language==="chukei") renderChukei(result);
-    if(language==="8888") {
-      el("bytecode").textContent=result.listing||"生成コードなし。";
-      el("clap-trace").hidden=Boolean(result.debug);
-      el("clap-trace").textContent=result.traceText||"実行記録なし。";
-      el("trace-note").textContent=result.debug?result.debug.functional?"引数・戻り値・計算用スタックを追えます。":"PCとデータ用メモリの変化を確認できます。":"「デバッグ実行」で前後にステップを移動できます。";
-
-    }
+    el("trace-note").textContent = "「デバッグ実行」で命令を1つずつ確認できます。";
     if(result.debug){
-      document.querySelector(".trace-controls").hidden=true;
-      el("trace-state").hidden=true;
       el("trace-note").textContent=language==="yanbarukuina"?"Z80アセンブリ、レジスタ、メモリを確認できます。":result.debug.functional?"引数・戻り値・計算用スタックを追えます。":"PCとデータ用メモリの変化を確認できます。";
       stepDebugger.open(language,result,code);
-    }else if(language==="chukei"){
-      document.querySelector(".trace-controls").hidden=false;
-      el("trace-state").hidden=false;
-    }else if(language==="yanbarukuina") el("trace-note").textContent="「デバッグ実行」でZ80命令を追えます。";
+    }
     renderTokens(result.tokens);
     renderAst(result.ast);
     el("output").textContent = result.output || "";
@@ -190,15 +177,16 @@ async function run({debug=false}={}) {
     } else {
       setStatus("完了", "success");
       el("result-note").textContent = result.output ? "出力" : "出力なし。";
-      el("assembly").textContent = result.assembly || "";
-      el("metrics").textContent = language!=="yanbarukuina" ? `${result.steps} ステップ · 教材用VM（Z80ではありません）` : `${result.binary_bytes} bytes · ${result.elapsed_ms} ms`;
+    }
+    el("assembly").textContent = result.binary?.length ? result.assembly : "Z80コードを生成できませんでした。";
+    if (result.binary?.length) {
+      el("metrics").textContent = `CP/M .COM · ${result.binary.length} bytes`;
     }
     changed();
-    if(result.ok || (language==="8888" && result.generated)){
-      generated={source:code,language,
-        content:language==="chukei"?JSON.stringify({format:"CHUKEI educational VM",version:1,outputMode:result.outputMode,bytecode:result.bytecode},null,2):language==="8888"?result.generated:result.assembly,
-        filename:languages[language].generated};
-      el("download-generated").disabled=!generated.content;
+    if(result.binary?.length && source.value===code){
+      generated={source:code,language,assembly:result.assembly,binary:result.binary};
+      el("download-generated").disabled=false;
+      el("download-com").disabled=false;
     }
   } catch (error) {
     renderTokens(null);
@@ -231,21 +219,6 @@ window.addEventListener("pagehide", () => { saveDrafts(); controller?.terminate(
 el("cancel").addEventListener("click", () => cancelRun?.());
 
 
-function renderChukei(result) {
-  el("bytecode").textContent = (result.bytecode||[]).map(i=>i.pc+": "+i.op+(i.arg!==undefined?" → "+i.arg:"")+"  [token "+(i.sourceIndex+1)+"]").join("\n") || "構造を確認できなかったため命令は生成していません。";
-  trace=result.trace||[];traceIndex=0;
-  el("trace-index").max=Math.max(0,trace.length-1);el("trace-index").value=0;
-  el("trace-note").textContent = "実行後の状態。"+(result.trace_truncated?"先頭200ステップ。":"");
-  showTrace();
-}
-function showTrace(){
-  el("trace-prev").disabled=!trace.length||traceIndex===0;el("trace-next").disabled=!trace.length||traceIndex===trace.length-1;el("trace-index").disabled=!trace.length;
-  const t=trace[traceIndex];el("trace-index").value=traceIndex;
-  el("trace-state").textContent=t?`ステップ ${t.step}（命令実行後）\n命令 ${t.pc}: ${t.op} → 次は ${t.next_pc}\nポインタ: セル ${t.pointer} ／ 値: ${t.value}\nこの命令の出力: ${t.output!==undefined?JSON.stringify(t.output):"なし"}`:"";
-}
-el("trace-prev").addEventListener("click",()=>{traceIndex=Math.max(0,traceIndex-1);showTrace()});
-el("trace-next").addEventListener("click",()=>{traceIndex=Math.min(trace.length-1,traceIndex+1);showTrace()});
-el("trace-index").addEventListener("input",e=>{traceIndex=Number(e.target.value);showTrace()});
 function selectLanguage(next, remember = true){
   if(remember) saveDrafts();
   invalidateGenerated();
@@ -275,27 +248,17 @@ function selectLanguage(next, remember = true){
   document.querySelector('label[for="source"]').textContent=config.name+"のコード";
   el("chukei-guide").hidden=!isChukei;el("queena-help").hidden=!isZ80;el("clap-guide").hidden=!isClap;
   el("chukei-vm-guide").hidden=!isChukei;
-  el("assembly").hidden=!isZ80;el("bytecode").hidden=isZ80;
-  el("code-kind").textContent=isZ80?"Z80アセンブリ":"教材用VM";
-  document.querySelector(".trace-controls").hidden=true;
-  el("trace-state").hidden=true;
   el("execution-trace").open=false;
   el("trace-note").textContent="「デバッグ実行」で命令を1つずつ確認できます。";
   stepDebugger.reset();
-  el("clap-trace").hidden=true;
-  el("clap-trace").textContent="";
   document.querySelector(".file-name").textContent=config.file;
-  el("language-note").textContent=config.engine;
   el("output-format-note").textContent=config.output;
-  el("terminal-name").textContent=config.terminal;
-  el("z80-chip").hidden=!isZ80;
   el("limits").textContent=config.limits;
-  el("metrics").textContent=isZ80?"":"教材用VM（Z80ではありません）";
+  el("metrics").textContent="";
   el("example").replaceChildren(...Object.keys(config.samples).map((key,i)=>{
     const option=document.createElement("option");option.value=key;option.textContent=config.exampleNames[i];return option;
   }));
   el("example").value="hello";selectedSample="hello";
-  trace=[];showTrace();el("bytecode").textContent="実行で表示。";
 }
 el("clap-cheat").querySelector('a[href="#commands"]').addEventListener("click",()=>{
   el("clap-guide").closest("details").open=true;
@@ -357,12 +320,24 @@ el("run-dialog").addEventListener("close",()=>{
 });
 
 let generated=null;
-function invalidateGenerated(){generated=null;el("download-generated").disabled=true;}
-el("download-generated").addEventListener("click",()=>{
+function invalidateGenerated(){
+ generated=null;
+ el("download-generated").disabled=true;
+ el("download-com").disabled=true;
+}
+function downloadGenerated(binary){
  if(!generated||busy||source.value!==generated.source||language!==generated.language){invalidateGenerated();return;}
- const url=URL.createObjectURL(new Blob([generated.content],{type:language!=="yanbarukuina"?"application/json":"text/plain;charset=utf-8"}));
- const a=document.createElement("a");a.href=url;a.download=generated.filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
-});
+ const file=binary?generated.binary:generated.assembly;
+ const type=binary?"application/octet-stream":"text/plain;charset=utf-8";
+ const url=URL.createObjectURL(new Blob([file],{type}));
+ const a=document.createElement("a");
+ a.href=url;
+ a.download=binary?languages[language].com:"main.z80.asm";
+ document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+el("download-generated").addEventListener("click",()=>downloadGenerated(false));
+el("download-com").addEventListener("click",()=>downloadGenerated(true));
 
 // Replay returned compiler artifacts, not fabricated live phase timing.
 let stageTimers=[];
@@ -375,7 +350,7 @@ function replayStages(result){
   dialogFadeTimer=setTimeout(()=>{el("run-dialog").classList.add("fading");dialogCloseTimer=setTimeout(()=>el("run-dialog").close(),matchMedia("(prefers-reduced-motion: reduce)").matches?0:250);},3000);
  }
  const tokens=result.tokens||[],ast=result.ast;
- const code=language==="chukei"?(result.bytecode?.length?JSON.stringify(result.bytecode.slice(0,4),null,2):""):(result.listing||result.assembly||"");
+ const code=result.binary?.length ? result.assembly : "";
  const phases=[
   ["字句解析",tokens.length?tokens.slice(0,12).map(t=>t.lexeme??t.kind).join(" → "):"トークンなし"],
   ["構文木",ast?JSON.stringify(ast,null,2).slice(0,420):"構文木を取得できませんでした"],

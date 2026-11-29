@@ -1,7 +1,7 @@
 import { assemble } from '@fugloy/asm';
 import { Z80 } from 'z80-emulator';
 export async function runYanbaruKuina(source, wasmBytes, {debug = false} = {}) {
- const start=performance.now(); let output='',assembly='',ast=null,tokens=[], recording;
+ let assembly='',ast=null,tokens=[];
  try {
   if(typeof source !== 'string'||!source.trim()) throw Error('コードを入力してください。');
   const bytes=new TextEncoder().encode(source);
@@ -14,17 +14,31 @@ export async function runYanbaruKuina(source, wasmBytes, {debug = false} = {}) {
   if(e.ast_length()>0) ast=JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer,e.ast_ptr(),e.ast_length())));
   assembly=new TextDecoder().decode(new Uint8Array(e.memory.buffer,e.output_ptr(),e.output_len()));
   if(status) throw Error(assembly);
+  return {ast,tokens,assembly,...runZ80(assembly,{debug})};
+ } catch(err) {return {ok:false,ast,tokens,output:'',error:err instanceof WebAssembly.RuntimeError?'コンパイラの実行上限に達しました。コードを短くしてください。':String(err.message||err),assembly,binary_bytes:0,elapsed_ms:0};}
+}
+
+export function runZ80(assembly, {debug = false, execute = true, utf8 = false, errors = {}} = {}) {
+ const start=performance.now();
+ let output='', recording, binary;
+ const formatted=()=>utf8?new TextDecoder('utf-8',{ignoreBOM:true}).decode(Uint8Array.from(output,ch=>ch.charCodeAt(0))):output.replace(/\r\n/g,'\n');
+ try {
   const built=assemble(assembly);
   if(!built.ok) throw Error(built.diagnostics.filter(d=>d.severity==='error').map(d=>`${d.line}:${d.column}: ${d.message}`).join('\n'));
   const mem=new Uint8Array(65536); mem.fill(0xa5); mem[5]=0xc9;
-  let binaryBytes=0;
+  // Keep the BDOS entry address at 0006h available to COM programs.
+  mem[6]=0; mem[7]=0xf0;
+  let end=0x100;
   const listing = debug ? [] : null;
   for(const line of built.listing){
    if(!line.bytes.length) continue;
-   if(line.load===null || line.load<0x100 || line.load+line.bytes.length>=0x7000) throw Error('生成プログラムが安全なコード領域を超えました。');
-   mem.set(line.bytes,line.load); binaryBytes+=line.bytes.length;
+   if(line.load!==end || line.load+line.bytes.length>0x7000) throw Error('生成プログラムが安全なコード領域を超えました。');
+   mem.set(line.bytes,line.load); end+=line.bytes.length;
    if(listing) listing.push({address:line.load, bytes:line.bytes, text:line.text.trim(), line:line.line});
   }
+  binary=mem.slice(0x100,end);
+  if(!execute) return {ok:true,binary,binary_bytes:binary.length};
+  const errorAddresses=new Map(Object.entries(errors).map(([label,message])=>[built.symbol(label)?.value,message]));
   let writes = null;
   const hal={tStateCount:0,readMemory:a=>mem[a&65535],writeMemory:(a,v)=>{
    a&=65535;v&=255;
@@ -43,6 +57,7 @@ export async function runYanbaruKuina(source, wasmBytes, {debug = false} = {}) {
    if(++count>5000000) throw Error('命令実行上限に達しました。繰り返し条件を確認してください。');
    if((count&4095)===0 && performance.now()-start>2500) throw Error('実行時間の上限に達しました。');
    const pc=cpu.regs.pc, beforeOutput=output.length;
+   if(errorAddresses.has(pc)) throw Error(errorAddresses.get(pc));
    writes=recording && recording.frames.length<=4096 ? [] : null;
    if(pc===5){
     const fn=cpu.regs.c;
@@ -58,9 +73,9 @@ export async function runYanbaruKuina(source, wasmBytes, {debug = false} = {}) {
    }
    if(cpu.regs.halted) throw Error('プログラムがHALTで停止しました。');
   }
-  if(output.includes('Division by zero')) throw Error('Division by zero');
-  return {ok:true,ast,tokens,output:output.replace(/\r\n/g,'\n'),assembly,binary_bytes:binaryBytes,elapsed_ms:Math.round(performance.now()-start),instructions:count,...(recording?{debug:recording}:{})};
- } catch(err) {return {ok:false,ast,tokens,output:output.replace(/\r\n/g,'\n'),error:err instanceof WebAssembly.RuntimeError?'コンパイラの実行上限に達しました。コードを短くしてください。':String(err.message||err),assembly,binary_bytes:0,elapsed_ms:Math.round(performance.now()-start),...(recording?{debug:recording}:{})};}
+  if(!utf8 && output.includes('Division by zero')) throw Error('Division by zero');
+  return {ok:true,output:formatted(),binary,binary_bytes:binary.length,elapsed_ms:Math.round(performance.now()-start),instructions:count,...(recording?{debug:recording}:{})};
+ } catch(err) {return {ok:false,output:formatted(),error:String(err.message||err),binary,binary_bytes:binary?.length??0,elapsed_ms:Math.round(performance.now()-start),...(recording?{debug:recording}:{})};}
 }
 
 export {runYanbaruKuina as runQueena};

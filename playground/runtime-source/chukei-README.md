@@ -1,6 +1,6 @@
-# CHUKEI educational VM
+# CHUKEI compiler and debugger
 
-This is a separate language/runtime, not YanbaruKuina, native CPU machine code or Z80.
+The shared playground compiles CHUKEI to Z80 using `z80-targets.js` and runs the resulting CP/M executable. The source-level debugger steps through the same parsed instructions before Z80 lowering.
 Exact case-sensitive commands; spaces are not required:
 C increment; CH decrement; CHU move right; CHUK emit current cell as one ASCII character;
 CHUKE begin loop while current cell != 0; CHUKEI end loop.
@@ -14,7 +14,7 @@ There are 256 uint8 cells. Values wrap modulo 256 and the pointer wraps modulo 2
 Loop conditions check the current pointer's cell, including after moving inside a loop.
 No comments, strings, input, external calls, filesystem access or network requests.
 
-`chukei-worker.js` receives `{source}`. Bundled deployment artifact is
+`chukei-worker.js` is the standalone source-level runtime used by the existing tests. It receives `{source}`. Its bundled artifact is
 `dist/chukei-worker.js` (no imports/dependencies). Results:
 `{ok,tokens,ast,bytecode,output,steps,cells,pointer,trace,trace_truncated,error?}`.
 Tokens have `{kind,lexeme,line,column}`; whitespace omitted, no EOF token.
